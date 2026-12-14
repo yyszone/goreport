@@ -18,6 +18,8 @@
     if($('reportTitle'))$('reportTitle').textContent=D.title||'测试报告'; if($('reportTitleInline'))$('reportTitleInline').textContent=D.title||'自动化测试报告';
     if($('dateRange'))$('dateRange').textContent=D.generatedAt?new Date(D.generatedAt).toLocaleString():'报告生成时间未知';
     if($('duration'))$('duration').textContent=`执行耗时 ${ms(D.duration)}`;
+    if($('buildVersion')) $('buildVersion').textContent=`goreport v${D.version||'dev'} · ${D.buildDate||''}`;
+    if($('buildMeta')) { $('buildMeta').textContent='纯 Go 生成 · 静态 HTML · 无 Java 依赖'; $('buildMeta').title=D.gitCommit?`Git commit: ${D.gitCommit}`:'当前构建无 Git commit 信息'; }
     if($('donut'))$('donut').style.background=`conic-gradient(var(--green) 0 ${Math.max(0,Math.min(100,rate))}%, #e9edf1 ${Math.max(0,Math.min(100,rate))}% 100%)`;
     set('legend',[['passed',passed],['failed',failed],['broken',broken],['skipped',skipped]].map(([s,n])=>`<span style="--c:var(--${s==='passed'?'green':s==='failed'?'red':s==='broken'?'orange':'gray'})">${statusText[s]} ${n}</span>`).join(''));
     set('recentCases',cases.slice().sort((a,b)=>(b.stop||0)-(a.stop||0)).slice(0,8).map(caseRow).join('')||'<div class="empty-state">暂无测试用例</div>');
@@ -32,9 +34,22 @@
     }
     set(target,html||'<div class="empty-state">没有匹配的测试用例</div>');
   }
-  function renderCase(c,i){const s=getStatus(c.status);const steps=(c.steps||[]).map(st=>`<li><b class="status-${getStatus(st.status)}">${esc(st.name)}</b> <span class="muted">${esc(statusText[getStatus(st.status)])} · ${ms(st.duration)}</span>${st.error?`<div class="error-box">${esc(st.error)}</div>`:''}${st.steps?.length?`<ul>${st.steps.map(x=>`<li>${esc(x.name)} — ${esc(statusText[getStatus(x.status)])}</li>`).join('')}</ul>`:''}</li>`).join('');
-    const at=(c.attachments||[]).map(a=>`<a href="${esc(a.source||a.url||'#')}" target="_blank" rel="noopener">${esc(a.name||a.source||'附件')}</a>`).join('');
-    return `<div class="tree-case status-${s}"><div class="tree-case-head"><span class="status-icon">${statusIcon[s]}</span><span class="tree-case-order">#${i+1}</span><span class="tree-case-name" title="${esc(c.fullName||c.name)}">${esc(c.name||'未命名用例')}</span><span class="tree-case-duration">${ms(c.duration)}</span><span class="tree-caret">⌄</span></div><div class="tree-case-detail"><div class="detail-grid"><span class="detail-label">完整名称</span><span class="detail-value">${esc(c.fullName||c.name)}</span><span class="detail-label">状态</span><span class="detail-value">${esc(statusText[s])}</span><span class="detail-label">所属套件</span><span class="detail-value">${esc(c.suite||'未分类')}</span><span class="detail-label">主机 / 设备</span><span class="detail-value">${esc(c.host||'—')}</span><span class="detail-label">执行耗时</span><span class="detail-value">${ms(c.duration)}</span></div>${steps?`<h4>执行步骤</h4><ol class="step-list">${steps}</ol>`:''}${c.error||c.trace?`<div class="error-box">${esc([c.error,c.trace].filter(Boolean).join('\n\n'))}</div>`:''}${at?`<div class="attachment-list">${at}</div>`:''}</div></div>`;
+  function renderAttachment(a){
+    const name=esc(a.name||a.source||'附件'), type=String(a.type||'').toLowerCase(), src=esc(a.source||'#');
+    if(type.startsWith('image/')) return `<div class="attachment-card image-attachment"><div class="attachment-name">▧ ${name}</div><a href="${src}" target="_blank" rel="noopener"><img loading="lazy" src="${src}" alt="${name}"></a></div>`;
+    if(type==='text/html' || type==='application/xhtml+xml') return `<details class="inline-attachment html-attachment"><summary>▣ ${name} <span>HTML 页面预览</span></summary><div class="attachment-actions"><a href="${src}" target="_blank" rel="noopener">新窗口打开</a></div>${a.content?`<iframe sandbox="allow-scripts" loading="lazy" srcdoc="${esc(a.content)}"></iframe>`:`<p class="muted">HTML 附件过大或无法内嵌，请新窗口打开。</p>`}</details>`;
+    if(type.startsWith('text/') || type==='application/json' || type==='application/xml' || type==='application/javascript') {
+      const isLog=/console|stdout|stderr|log/i.test(String(a.name||''));
+      return `<details class="inline-attachment text-attachment ${isLog?'console-attachment':''}"><summary>${isLog?'▤ Console Log':'▤ '+name}<span>${a.size?`${(a.size/1024).toFixed(1)} KB`:''} · 点击展开</span></summary><div class="attachment-actions"><button type="button" data-copy-text="${esc(a.content||'')}">复制内容</button><a href="${src}" target="_blank" rel="noopener">原文件</a></div><pre>${a.content?esc(a.content):'内容未嵌入（文件超过 2 MB），请打开原文件。'}</pre></details>`;
+    }
+    return `<a class="attachment-link" href="${src}" target="_blank" rel="noopener">↗ ${name} ${a.size?`(${(a.size/1024).toFixed(1)} KB)`:''}</a>`;
+  }
+  function renderSteps(items){
+    return (items||[]).map(st=>`<li><b class="status-${getStatus(st.status)}">${esc(st.name)}</b> <span class="muted">${esc(statusText[getStatus(st.status)])} · ${ms(st.duration)}</span>${st.error?`<div class="error-box">${esc(st.error)}</div>`:''}${st.attachments?.length?`<div class="attachment-list">${st.attachments.map(renderAttachment).join('')}</div>`:''}${st.steps?.length?`<ol class="step-list">${renderSteps(st.steps)}</ol>`:''}</li>`).join('');
+  }
+  function renderCase(c,i){const s=getStatus(c.status), steps=renderSteps(c.steps), attachments=(c.attachments||[]).map(renderAttachment).join('');
+    const error=c.error||c.trace;
+    return `<div class="tree-case status-${s}"><div class="tree-case-head"><span class="status-icon">${statusIcon[s]}</span><span class="tree-case-order">#${i+1}</span><span class="tree-case-name" title="${esc(c.fullName||c.name)}">${esc(c.name||'未命名用例')}</span><span class="tree-case-duration">${ms(c.duration)}</span><span class="tree-caret">⌄</span></div><div class="tree-case-detail"><div class="detail-grid"><span class="detail-label">完整名称</span><span class="detail-value">${esc(c.fullName||c.name)}</span><span class="detail-label">状态</span><span class="detail-value">${esc(statusText[s])}</span><span class="detail-label">所属套件</span><span class="detail-value">${esc(c.suite||'未分类')}</span><span class="detail-label">主机 / 设备</span><span class="detail-value">${esc(c.host||'—')}</span><span class="detail-label">执行耗时</span><span class="detail-value">${ms(c.duration)}</span></div>${steps?`<h4>执行步骤</h4><ol class="step-list">${steps}</ol>`:''}${error?`<div class="error-box"><b>错误信息</b><pre>${esc([c.error,c.trace].filter(Boolean).join('\n\n'))}</pre></div>`:''}${attachments?`<h4>测试附件</h4><div class="attachment-list attachment-stack">${attachments}</div>`:''}</div></div>`;
   }
   function renderWidgets(){
     const suites=groupBy(cases,c=>c.parentSuite||c.suite||'未分类');
@@ -52,6 +67,8 @@
   }
   function kvHTML(obj){const e=Object.entries(obj||{});return e.map(([k,v])=>`<div class="kv-row"><span class="kv-key">${esc(k)}</span><span class="kv-value">${esc(v)}</span></div>`).join('')||'<div class="empty-state">暂无数据</div>'}
   function applyFilters(){const q=($('caseSearch')?.value||'').toLowerCase(),s=$('caseStatus')?.value||'all';const filtered=cases.filter(c=>(s==='all'||c.status===s)&&[c.name,c.fullName,c.suite,c.host,c.error].join(' ').toLowerCase().includes(q));renderTree('suiteTree',filtered,c=>c.parentSuite||c.suite||'未分类');}
+  function toast(message){const el=$('toast');if(!el)return;el.textContent=message;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),1800)}
+  function fallbackCopy(value){const t=document.createElement('textarea');t.value=value;document.body.appendChild(t);t.select();try{document.execCommand('copy');toast('已复制')}catch(_){toast('复制失败，请手动选择')}t.remove()}
   function showPage(id, updateHash=true){
     const page=$(id);
     if(!page || !page.classList.contains('page')) return false;
@@ -81,6 +98,8 @@
     if(group){group.parentElement.classList.toggle('collapsed');return;}
     const head=e.target.closest('.tree-case-head');
     if(head) head.parentElement.classList.toggle('open');
+    const copy=e.target.closest('[data-copy-text]');
+    if(copy){const value=copy.getAttribute('data-copy-text')||''; if(navigator.clipboard?.writeText){navigator.clipboard.writeText(value).then(()=>toast('已复制日志内容')).catch(()=>fallbackCopy(value));}else fallbackCopy(value);}
   });
   // 支持浏览器前进/后退和直接打开 #behaviors 等页面链接。
   window.addEventListener('hashchange',()=>showPage((location.hash||'#overview').slice(1),false));

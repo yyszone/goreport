@@ -6,9 +6,9 @@ import (
 	"github.com/google/uuid"
 	"gouia/automator"
 	"gouia/config"
-	"gouia/reportengine"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -35,24 +35,77 @@ var (
 	cachedProjects = make(map[string]string) // IP -> Project
 )
 
-// runAllureGenerate 保留旧函数名，避免改动现有业务调用点。
-// 现在由纯 Go 引擎生成静态报告，不再查找或启动 Allure CLI / Java。
+// runAllureGenerate keeps Allure optional. Raw result JSON is the source of truth.
+// Callers must keep resultDir when generation is disabled or fails.
 func runAllureGenerate(resultDir, reportDir string) (generated bool, err error) {
 	enabled := strings.ToLower(strings.TrimSpace(os.Getenv("GOUIA_ALLURE_ENABLED")))
 	if enabled == "0" || enabled == "false" || enabled == "no" || enabled == "off" {
 		return false, nil
 	}
+
 	info, err := os.Stat(resultDir)
 	if err != nil {
-		return false, fmt.Errorf("Allure 结果目录不可用 %q: %w", resultDir, err)
+		return false, fmt.Errorf("Gouia 报告结果目录不可用 %q: %w", resultDir, err)
 	}
 	if !info.IsDir() {
-		return false, fmt.Errorf("Allure 结果路径不是目录: %q", resultDir)
+		return false, fmt.Errorf("Gouia 报告结果路径不是目录: %q", resultDir)
 	}
-	if err := reportengine.Generate(resultDir, reportDir); err != nil {
-		return false, fmt.Errorf("Go 报告生成失败: %w", err)
+
+	binary := strings.TrimSpace(os.Getenv("GOUIA_ALLURE_PATH"))
+	resolved := ""
+	if binary != "" {
+		// 显式配置支持可执行文件名（PATH）或完整路径。
+		resolved, err = exec.LookPath(binary)
+		if err != nil {
+			if _, statErr := os.Stat(binary); statErr == nil {
+				resolved = binary
+			} else {
+				return false, goreportNotFound(binary, err)
+			}
+		}
+	} else {
+		// 优先查找 Gouia 主程序同目录的 goreport，便于免配置部署。
+		if exe, exeErr := os.Executable(); exeErr == nil {
+			name := "goreport"
+			if runtime.GOOS == "windows" {
+				name += ".exe"
+			}
+			candidate := filepath.Join(filepath.Dir(exe), name)
+			if st, statErr := os.Stat(candidate); statErr == nil && !st.IsDir() {
+				resolved = candidate
+			}
+		}
+		if resolved == "" {
+			resolved, err = exec.LookPath("goreport")
+			if err != nil && runtime.GOOS == "windows" {
+				resolved, err = exec.LookPath("goreport.exe")
+			}
+		}
+		if err != nil {
+			return false, goreportNotFound("goreport", err)
+		}
+	}
+
+	if err := os.MkdirAll(reportDir, 0755); err != nil {
+		return false, fmt.Errorf("创建 Gouia 报告目录失败: %w", err)
+	}
+	cmd := exec.Command(resolved, "-in", resultDir, "-out", reportDir)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return false, fmt.Errorf("goreport 执行失败（%s）: %w | %s", resolved, err, strings.TrimSpace(string(output)))
 	}
 	return true, nil
+}
+
+func goreportNotFound(binary string, cause error) error {
+	message := fmt.Sprintf("找不到报告程序 %q。请安装 goreport，或设置 GOUIA_ALLURE_PATH 指向 goreport 可执行文件", binary)
+	switch runtime.GOOS {
+	case "windows":
+		message += "; Windows：将 goreport.exe 所在目录加入用户/系统 Path，或在 PowerShell 设置 [Environment]::SetEnvironmentVariable('GOUIA_ALLURE_PATH','C:\\tools\\goreport\\goreport.exe','User')，然后重新打开终端"
+	default:
+		message += "; Linux：执行 sudo install -m 755 goreport /usr/local/bin/goreport，或将 goreport 所在目录加入 PATH（例如 export PATH=\"$HOME/.local/bin:$PATH\"）"
+	}
+	return fmt.Errorf("%s: %w", message, cause)
 }
 
 // DiscardAllureResults 清理被过滤任务的临时 Allure 素材。

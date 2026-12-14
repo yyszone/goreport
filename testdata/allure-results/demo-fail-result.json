@@ -1,1 +1,66 @@
-{"uuid":"demo-2","name":"校验任务结果","fullName":"UC极速版自动化.校验任务结果","status":"failed","stage":"finished","start":1765700000100,"stop":1765700000500,"statusDetails":{"message":"assertion failed","trace":"expected true, got false"},"labels":[{"name":"parentSuite","value":"UC极速版自动化"},{"name":"suite","value":"视频任务"},{"name":"feature","value":"任务执行"},{"name":"package","value":"gouia.automator"}],"steps":[{"name":"检查结果","status":"failed","start":1765700000200,"stop":1765700000400,"statusDetails":{"message":"bad"}}]}
+{
+  "uuid": "demo-2",
+  "name": "校验任务结果",
+  "fullName": "UC极速版自动化.校验任务结果",
+  "status": "failed",
+  "stage": "finished",
+  "start": 1765700000100,
+  "stop": 1765700000500,
+  "statusDetails": {
+    "message": "assertion failed",
+    "trace": "expected true, got false"
+  },
+  "labels": [
+    {
+      "name": "parentSuite",
+      "value": "UC极速版自动化"
+    },
+    {
+      "name": "suite",
+      "value": "视频任务"
+    },
+    {
+      "name": "feature",
+      "value": "任务执行"
+    },
+    {
+      "name": "package",
+      "value": "gouia.automator"
+    }
+  ],
+  "steps": [
+    {
+      "name": "检查结果",
+      "status": "failed",
+      "start": 1765700000200,
+      "stop": 1765700000400,
+      "statusDetails": {
+        "message": "bad"
+      },
+      "attachments": [
+        {
+          "name": "步骤日志",
+          "source": "demo-console.txt",
+          "type": "text/plain"
+        }
+      ]
+    }
+  ],
+  "attachments": [
+    {
+      "name": "Console Log",
+      "source": "demo-console.txt",
+      "type": "text/plain"
+    },
+    {
+      "name": "SaveXML - 当前 UI 布局",
+      "source": "demo-layout.html",
+      "type": "text/html"
+    },
+    {
+      "name": "失败现场截图",
+      "source": "demo-screen.png",
+      "type": "image/png"
+    }
+  ]
+}

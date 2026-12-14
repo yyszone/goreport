@@ -17,14 +17,23 @@ import (
 //go:embed web/app.css web/app.js
 var assets embed.FS
 
+// Build metadata is injected by Makefile through -ldflags.
+var (
+	Version   = "dev"
+	GitCommit = ""
+	BuildDate = ""
+)
+
 type Label struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
 type Attachment struct {
-	Name   string `json:"name"`
-	Source string `json:"source"`
-	Type   string `json:"type"`
+	Name    string `json:"name"`
+	Source  string `json:"source"`
+	Type    string `json:"type"`
+	Content string `json:"content,omitempty"`
+	Size    int64  `json:"size,omitempty"`
 }
 type Step struct {
 	Name          string `json:"name"`
@@ -72,6 +81,9 @@ type Stats struct {
 }
 type Report struct {
 	Title       string            `json:"title"`
+	Version     string            `json:"version"`
+	GitCommit   string            `json:"gitCommit"`
+	BuildDate   string            `json:"buildDate"`
 	GeneratedAt time.Time         `json:"generatedAt"`
 	Start       int64             `json:"start"`
 	Stop        int64             `json:"stop"`
@@ -106,7 +118,13 @@ func Generate(resultsDir, reportDir string) error {
 	if err != nil {
 		return fmt.Errorf("read allure results: %w", err)
 	}
-	r := Report{Title: "Gouia 自动化测试报告", GeneratedAt: time.Now(), Environment: map[string]string{}, Executor: map[string]any{}}
+	r := Report{Title: "Gouia 自动化测试报告", Version: Version, GitCommit: GitCommit, BuildDate: BuildDate, GeneratedAt: time.Now(), Environment: map[string]string{}, Executor: map[string]any{}}
+	if r.Version == "" {
+		r.Version = "dev"
+	}
+	if r.BuildDate == "" {
+		r.BuildDate = time.Now().Format("2006.01.02")
+	}
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), "-result.json") {
 			continue
@@ -244,8 +262,22 @@ func copyAttachments(src, dst string, attachments []Attachment) {
 		to := filepath.Join(targetDir, clean)
 		if copyFile(from, to) == nil {
 			a.Source = "data/attachments/" + clean
+			if info, err := os.Stat(to); err == nil {
+				a.Size = info.Size()
+			}
+			// 日志、文本和 HTML 布局直接嵌入报告数据，详情页可展开查看，不必跳转。
+			if isInlineText(a.Type) && a.Size <= 2*1024*1024 {
+				if content, err := os.ReadFile(to); err == nil {
+					a.Content = string(content)
+				}
+			}
 		}
 	}
+}
+
+func isInlineText(contentType string) bool {
+	t := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	return strings.HasPrefix(t, "text/") || t == "application/json" || t == "application/xml" || t == "application/javascript"
 }
 
 func readProperties(path string) map[string]string {
@@ -324,4 +356,4 @@ func writeReport(dir string, r Report) error {
 const htmlPage = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Gouia 测试报告</title><link rel="stylesheet" href="app.css"></head><body><div class="shell"><aside class="sidebar" id="sidebar"><div class="brand"><span class="brand-mark">G</span><span>Gouia <small>TEST REPORT</small></span></div><nav id="nav"><a class="active" href="#overview" data-page="overview">⌂ 总览</a><a href="#categories" data-page="categories">⚑ 类别</a><a href="#suites" data-page="suites">▣ 测试套件</a><a href="#graph" data-page="graph">▥ 图表</a><a href="#timeline" data-page="timeline">◷ 时间线</a><a href="#behaviors" data-page="behaviors">☷ 功能</a><a href="#packages" data-page="packages">▤ 包</a><a href="#environment" data-page="environment">⌘ 环境</a></nav><div class="side-bottom"><button id="themeBtn" class="side-action">◐ <span>切换主题</span></button><div class="side-foot">Powered by Go · No Java</div></div></aside><main class="main"><header class="topbar"><button class="mobile-menu" id="menuBtn">☰</button><div><div class="eyebrow">GOUIA TEST REPORT</div><h1 id="reportTitle">测试报告</h1></div><div class="top-actions"><span class="live-dot">报告已生成</span><button class="icon-btn" id="printBtn">⇩</button></div></header>
 <section id="overview" class="page active"><div class="dashboard-grid"><div class="dashboard-col"><article class="panel widget summary-widget"><div class="widget-title">执行摘要</div><div class="summary-layout"><div><h2 id="reportTitleInline">自动化测试报告</h2><div class="muted" id="dateRange"></div><div class="summary-total"><strong id="total">0</strong><span>测试用例</span></div><div class="summary-duration" id="duration">执行耗时 —</div></div><div class="donut-wrap"><div class="donut" id="donut"><div><strong id="rate">0%</strong><small>通过率</small></div></div></div></div><div class="legend" id="legend"></div><div class="summary-stats"><div><b id="passed">0</b><span>通过</span></div><div><b id="failed">0</b><span>失败</span></div><div><b id="broken">0</b><span>异常</span></div><div><b id="skipped">0</b><span>跳过</span></div></div></article><article class="panel widget"><div class="widget-title">测试套件 <small id="suiteCount"></small></div><div id="suitePreview" class="widget-table"></div><button class="widget-more" data-goto="suites">显示所有</button></article><article class="panel widget"><div class="widget-title">环境</div><div id="envPreview" class="widget-table"></div><button class="widget-more" data-goto="environment">显示所有</button></article><article class="panel widget"><div class="widget-title">功能场景 <small id="behaviorCount"></small></div><div id="behaviorPreview" class="widget-table"></div><button class="widget-more" data-goto="behaviors">显示所有</button></article></div><div class="dashboard-col"><article class="panel widget"><div class="widget-title">趋势</div><div class="trend-empty">暂无历史趋势数据</div></article><article class="panel widget"><div class="widget-title">类别 <small id="categoryCount"></small></div><div id="categoryPreview" class="widget-table"></div><button class="widget-more" data-goto="categories">显示所有</button></article><article class="panel widget"><div class="widget-title">运行器</div><div id="executorPreview" class="widget-table"></div></article></div></div><div class="section-head"><div><div class="eyebrow">LATEST RESULTS</div><h2>最近执行用例</h2></div><button class="text-btn" data-goto="suites">查看全部 →</button></div><div class="panel table-panel"><div class="table-toolbar"><div class="search"><input id="quickSearch" placeholder="搜索测试用例、设备或错误..."></div><select id="quickStatus"><option value="all">全部状态</option><option value="passed">通过</option><option value="failed">失败</option><option value="broken">异常</option><option value="skipped">跳过</option></select></div><div id="recentCases"></div></div></section>
 <section id="suites" class="page"><div class="section-head"><div><div class="eyebrow">SUITES</div><h2>测试套件</h2><p class="muted">按套件层级浏览用例，展开用例查看步骤、错误和附件</p></div></div><div class="panel suite-panel"><div class="table-toolbar"><div class="search"><input id="caseSearch" placeholder="搜索用例名称、套件、主机、错误..."></div><select id="caseStatus"><option value="all">全部状态</option><option value="passed">通过</option><option value="failed">失败</option><option value="broken">异常</option><option value="skipped">跳过</option></select><button id="expandAll" class="text-btn">全部展开</button><button id="collapseAll" class="text-btn">全部折叠</button></div><div id="suiteTree" class="suite-tree"></div></div></section>
-<section id="categories" class="page"><div class="section-head"><h2>失败类别</h2></div><div id="categoryCards" class="category-grid"></div></section><section id="graph" class="page"><div class="section-head"><h2>执行图表</h2></div><div class="two-col"><article class="panel"><h3>用例状态</h3><div id="graphBars" class="status-bars large"></div></article><article class="panel"><h3>耗时最长的用例</h3><div id="durationBars" class="duration-bars"></div></article></div><article class="panel chart-panel"><h3>用例执行时间分布</h3><div id="timelineChart" class="mini-timeline"></div></article></section><section id="timeline" class="page"><div class="section-head"><h2>执行时间线</h2></div><div class="panel timeline-panel" id="timelineList"></div></section><section id="behaviors" class="page"><div class="section-head"><h2>功能场景</h2></div><div class="panel suite-panel"><div id="behaviorTree" class="suite-tree"></div></div></section><section id="packages" class="page"><div class="section-head"><h2>包</h2></div><div class="panel suite-panel"><div id="packageTree" class="suite-tree"></div></div></section><section id="environment" class="page"><div class="section-head"><h2>运行环境</h2></div><div class="two-col"><article class="panel"><h3>环境变量</h3><div id="envAll" class="kv-list"></div></article><article class="panel"><h3>执行器信息</h3><div id="executor" class="kv-list"></div></article></div></section><footer>Gouia Report Engine <span>纯 Go 生成 · 静态 HTML · 无 Java 依赖</span></footer></main></div><div id="toast" class="toast"></div>`
+<section id="categories" class="page"><div class="section-head"><h2>失败类别</h2></div><div id="categoryCards" class="category-grid"></div></section><section id="graph" class="page"><div class="section-head"><h2>执行图表</h2></div><div class="two-col"><article class="panel"><h3>用例状态</h3><div id="graphBars" class="status-bars large"></div></article><article class="panel"><h3>耗时最长的用例</h3><div id="durationBars" class="duration-bars"></div></article></div><article class="panel chart-panel"><h3>用例执行时间分布</h3><div id="timelineChart" class="mini-timeline"></div></article></section><section id="timeline" class="page"><div class="section-head"><h2>执行时间线</h2></div><div class="panel timeline-panel" id="timelineList"></div></section><section id="behaviors" class="page"><div class="section-head"><h2>功能场景</h2></div><div class="panel suite-panel"><div id="behaviorTree" class="suite-tree"></div></div></section><section id="packages" class="page"><div class="section-head"><h2>包</h2></div><div class="panel suite-panel"><div id="packageTree" class="suite-tree"></div></div></section><section id="environment" class="page"><div class="section-head"><h2>运行环境</h2></div><div class="two-col"><article class="panel"><h3>环境变量</h3><div id="envAll" class="kv-list"></div></article><article class="panel"><h3>执行器信息</h3><div id="executor" class="kv-list"></div></article></div></section><footer><span class="build-version" id="buildVersion">goreport</span><span class="build-meta" id="buildMeta">纯 Go 生成 · 静态 HTML · 无 Java 依赖</span></footer></main></div><div id="toast" class="toast"></div>`

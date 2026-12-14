@@ -1,0 +1,4 @@
+[INFO] device connected
+[INFO] page hierarchy dumped
+[WARN] XPath not matched: //node[@text='立即领取']
+[INFO] screenshot saved
