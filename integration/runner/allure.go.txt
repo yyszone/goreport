@@ -1,0 +1,562 @@
+package runner
+
+import (
+	"encoding/json"
+	"fmt"
+	"github.com/google/uuid"
+	"gouia/automator"
+	"gouia/config"
+	"gouia/reportengine"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+type AllureResult struct {
+	UUID        string                 `json:"uuid"`
+	Name        string                 `json:"name"`
+	Status      string                 `json:"status"`
+	Start       int64                  `json:"start"`
+	Stop        int64                  `json:"stop"`
+	Steps       []automator.Step       `json:"steps"`
+	Attachments []automator.Attachment `json:"attachments"`
+	Labels      []map[string]string    `json:"labels"`
+}
+
+var CurrentResDir string
+
+var (
+	deviceStateMu  sync.Mutex
+	cachedUsers    = make(map[string]string) // IP -> User
+	cachedProjects = make(map[string]string) // IP -> Project
+)
+
+// runAllureGenerate 保留旧函数名，避免改动现有业务调用点。
+// 现在由纯 Go 引擎生成静态报告，不再查找或启动 Allure CLI / Java。
+func runAllureGenerate(resultDir, reportDir string) (generated bool, err error) {
+	enabled := strings.ToLower(strings.TrimSpace(os.Getenv("GOUIA_ALLURE_ENABLED")))
+	if enabled == "0" || enabled == "false" || enabled == "no" || enabled == "off" {
+		return false, nil
+	}
+	info, err := os.Stat(resultDir)
+	if err != nil {
+		return false, fmt.Errorf("Allure 结果目录不可用 %q: %w", resultDir, err)
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("Allure 结果路径不是目录: %q", resultDir)
+	}
+	if err := reportengine.Generate(resultDir, reportDir); err != nil {
+		return false, fmt.Errorf("Go 报告生成失败: %w", err)
+	}
+	return true, nil
+}
+
+// DiscardAllureResults 清理被过滤任务的临时 Allure 素材。
+// 只应在确认 dev.ResultsDir 是当前这轮任务独占目录时调用。
+func DiscardAllureResults(dev *automator.Device) {
+	if dev == nil {
+		return
+	}
+
+	if dev.ResultsDir != "" {
+		if err := os.RemoveAll(dev.ResultsDir); err != nil {
+			log.Printf("⚠️ [%s] 清理无效 Allure 结果失败: %v", dev.IP, err)
+		}
+	}
+
+	dev.Steps = nil
+	dev.Logs = nil
+
+	// 防止下一轮任务从缓存中恢复到本轮被过滤任务的用户/项目数据。
+	deviceStateMu.Lock()
+	delete(cachedUsers, dev.IP)
+	delete(cachedProjects, dev.IP)
+	deviceStateMu.Unlock()
+	dev.User = ""
+}
+
+// GenerateSubResult 生成子任务的 JSON 结果。
+func GenerateSubResult(title string, status string, start, stop time.Time, dev *automator.Device) {
+	if dev == nil || dev.ResultsDir == "" {
+		return
+	}
+
+	resDir := dev.ResultsDir
+	if err := os.MkdirAll(resDir, 0755); err != nil {
+		log.Printf("⚠️ [%s] 创建 Allure 结果目录失败: %v", dev.IP, err)
+		return
+	}
+
+	deviceStateMu.Lock()
+	if dev.User != "" {
+		cachedUsers[dev.IP] = dev.User
+	}
+	if dev.Project != "" {
+		cachedProjects[dev.IP] = dev.Project
+	}
+	deviceStateMu.Unlock()
+
+	globalAttaches := make([]automator.Attachment, 0, 1)
+	if len(dev.Logs) > 0 {
+		logContent := strings.Join(dev.Logs, "\n")
+		logFileName := uuid.New().String() + "-stdout.txt"
+		if err := os.WriteFile(filepath.Join(resDir, logFileName), []byte(logContent), 0644); err != nil {
+			log.Printf("⚠️ [%s] 写入 Allure 日志附件失败: %v", dev.IP, err)
+		} else {
+			globalAttaches = append(globalAttaches, automator.Attachment{
+				Name: "Console Log", Source: logFileName, Type: "text/plain",
+			})
+		}
+	}
+
+	if dev.Steps == nil {
+		dev.Steps = []automator.Step{}
+	}
+
+	for _, step := range dev.Steps {
+		for _, attach := range step.Attachments {
+			if len(attach.Data) == 0 {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(resDir, attach.Source)), 0755); err != nil {
+				log.Printf("⚠️ [%s] 创建附件目录失败 %s: %v", dev.IP, attach.Source, err)
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(resDir, attach.Source), attach.Data, 0644); err != nil {
+				log.Printf("⚠️ [%s] 写入物理附件 %s 失败: %v", dev.IP, attach.Source, err)
+			}
+		}
+	}
+
+	suiteName := dev.Project
+	if suiteName == "" {
+		suiteName = "自动化任务"
+	}
+	if !strings.Contains(suiteName, "自动化") && !strings.Contains(suiteName, "任务") {
+		suiteName += "自动化"
+	}
+
+	res := AllureResult{
+		UUID:        uuid.New().String(),
+		Name:        title,
+		Status:      status,
+		Start:       start.UnixMilli(),
+		Stop:        stop.UnixMilli(),
+		Steps:       dev.Steps,
+		Attachments: globalAttaches,
+		Labels: []map[string]string{
+			{"name": "suite", "value": suiteName},
+			{"name": "host", "value": dev.IP},
+		},
+	}
+
+	data, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		log.Printf("⚠️ [%s] 序列化 Allure 子任务结果失败: %v", dev.IP, err)
+		return
+	}
+	resultPath := filepath.Join(resDir, res.UUID+"-result.json")
+	if err := os.WriteFile(resultPath, data, 0644); err != nil {
+		log.Printf("⚠️ [%s] 写入 Allure 子任务结果失败: %v", dev.IP, err)
+		return
+	}
+
+	dev.Steps = nil
+	dev.Logs = nil
+}
+
+// GenerateAllureResult 生成独立 Allure 结果并立即生成 HTML。
+func GenerateAllureResult(appName string, status string, start, stop time.Time, dev *automator.Device) {
+	if dev == nil {
+		return
+	}
+
+	now := time.Now().Format("2006-01-02_15_04")
+	user := dev.User
+	if user == "" {
+		user = "Unknown"
+	}
+
+	baseRes := config.GlobalConfig.Paths.ResultDir
+	baseRep := config.GlobalConfig.Paths.GetReportDir()
+	safeIP := sanitizeFilename(dev.IP)
+	folderName := fmt.Sprintf("%s_%s_%s_%s", now, sanitizeFilename(appName), safeIP, sanitizeFilename(user))
+	resDir := filepath.Join(baseRes, safeIP, folderName)
+	repDir := filepath.Join(baseRep, safeIP, folderName)
+
+	if err := os.MkdirAll(resDir, 0755); err != nil {
+		log.Printf("⚠️ [%s] 创建 Allure 结果目录失败: %v", dev.IP, err)
+		return
+	}
+
+	writeCategories(resDir)
+	writeExecutors(resDir, dev.IP)
+	writeEnvironment(resDir, appName, dev)
+
+	for _, step := range dev.Steps {
+		for _, attach := range step.Attachments {
+			if len(attach.Data) == 0 {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(resDir, attach.Source), attach.Data, 0644); err != nil {
+				log.Printf("⚠️ [%s] 写入附件 %s 失败: %v", dev.IP, attach.Source, err)
+			}
+		}
+	}
+
+	if len(dev.Logs) > 0 {
+		logContent := strings.Join(dev.Logs, "\n")
+		logFileName := uuid.New().String() + "-stdout.txt"
+		if err := os.WriteFile(filepath.Join(resDir, logFileName), []byte(logContent), 0644); err != nil {
+			log.Printf("⚠️ [%s] 写入日志附件失败: %v", dev.IP, err)
+		} else {
+			if dev.Steps == nil {
+				dev.Steps = []automator.Step{}
+			}
+			dev.Steps = append(dev.Steps, automator.Step{
+				Name: "Console Log",
+				Attachments: []automator.Attachment{
+					{Name: "Stdout", Source: logFileName, Type: "text/plain"},
+				},
+			})
+		}
+	}
+
+	res := AllureResult{
+		UUID:        uuid.New().String(),
+		Name:        fmt.Sprintf("%s - %s", appName, dev.IP),
+		Status:      status,
+		Start:       start.UnixMilli(),
+		Stop:        stop.UnixMilli(),
+		Steps:       dev.Steps,
+		Attachments: []automator.Attachment{},
+		Labels:      []map[string]string{{"name": "host", "value": dev.IP}},
+	}
+	data, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		log.Printf("⚠️ [%s] 序列化 Allure 结果失败: %v", dev.IP, err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(resDir, res.UUID+"-result.json"), data, 0644); err != nil {
+		log.Printf("⚠️ [%s] 写入 Allure 结果失败: %v", dev.IP, err)
+		return
+	}
+
+	absRepDir, err := filepath.Abs(repDir)
+	if err != nil {
+		absRepDir = repDir
+	}
+	generated, allureErr := runAllureGenerate(resDir, absRepDir)
+	if allureErr != nil {
+		log.Printf("⚠️ [%s] %v | 原始结果保留在: %s", dev.IP, allureErr, resDir)
+		return
+	}
+	if !generated {
+		log.Printf("ℹ️ [%s] 已关闭 Allure HTML 编译；原始 JSON 保留在: %s", dev.IP, resDir)
+		return
+	}
+	log.Printf("[%s] ✅ Allure HTML 报告已就绪: %s", dev.IP, absRepDir)
+}
+
+func writeCategories(resDir string) {
+	categories := []map[string]interface{}{
+		{
+			"name":            "📵 手机离线或ADB断开",
+			"matchedStatuses": []string{"broken", "failed"},
+			"messageRegex":    ".*device not found.*|.*offline.*|.*连接失败.*",
+		},
+		{
+			"name":            "👀 视觉识别/找图失败",
+			"matchedStatuses": []string{"failed"},
+			"messageRegex":    ".*未找到.*|.*相似度不足.*|.*找不到.*",
+		},
+		{
+			"name":            "⏳ 任务执行超时",
+			"matchedStatuses": []string{"broken"},
+			"messageRegex":    ".*timeout.*|.*超时.*",
+		},
+	}
+	data, err := json.MarshalIndent(categories, "", "  ")
+	if err != nil {
+		log.Printf("⚠️ 序列化 Allure 分类配置失败: %v", err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(resDir, "categories.json"), data, 0644); err != nil {
+		log.Printf("⚠️ 写入 Allure 分类配置失败: %v", err)
+	}
+}
+
+// writeExecutors 定义谁执行了测试。
+func writeExecutors(resDir string, deviceIP string) {
+	executor := map[string]interface{}{
+		"name":      "Gouia 调度器",
+		"type":      "go-lang",
+		"buildName": "任务-" + deviceIP,
+		"url":       "https://utils.yysresume.work",
+		"buildUrl":  "https://utils.yysresume.work",
+	}
+	data, err := json.MarshalIndent(executor, "", "  ")
+	if err != nil {
+		log.Printf("⚠️ 序列化 Allure 执行器配置失败: %v", err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(resDir, "executor.json"), data, 0644); err != nil {
+		log.Printf("⚠️ 写入 Allure 执行器配置失败: %v", err)
+	}
+}
+
+// writeEnvironment 写入环境信息文件。
+func writeEnvironment(resDir string, appName string, dev *automator.Device) {
+	if dev == nil {
+		return
+	}
+	if err := os.MkdirAll(resDir, 0755); err != nil {
+		fmt.Printf("⚠️ [%s] 创建环境信息目录失败: %v\n", dev.IP, err)
+		return
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("OS=%s\n", runtime.GOOS))
+	sb.WriteString(fmt.Sprintf("Task_Name=%s\n", appName))
+	sb.WriteString(fmt.Sprintf("Device_IP=%s\n", dev.IP))
+	sb.WriteString("Author=永生(Go版)\n")
+
+	if dev.Device != nil {
+		if res, err := dev.Shell("dumpsys package com.github.uiautomator"); err == nil && res != nil {
+			for _, line := range strings.Split(res.Output, "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "versionName=") {
+					sb.WriteString(fmt.Sprintf("UIAutomator_Version=%s\n", strings.TrimPrefix(line, "versionName=")))
+					break
+				}
+			}
+		}
+		if info, err := dev.DeviceInfo(); err == nil {
+			sb.WriteString(fmt.Sprintf("Mobile_Model=%v\n", info["model"]))
+			sb.WriteString(fmt.Sprintf("Android_Version=%v\n", info["version"]))
+			sb.WriteString(fmt.Sprintf("Brand=%v\n", info["brand"]))
+		}
+	} else {
+		sb.WriteString("Device_Status=offline\n")
+		sb.WriteString("UIAutomator_Version=unavailable\n")
+		sb.WriteString(fmt.Sprintf("Mobile_Model=%s\n", dev.Model))
+	}
+
+	sb.WriteString(fmt.Sprintf("Go_Version=%s\n", runtime.Version()))
+	if err := os.WriteFile(filepath.Join(resDir, "environment.properties"), []byte(sb.String()), 0644); err != nil {
+		fmt.Printf("⚠️ [%s] 写入环境信息失败: %v\n", dev.IP, err)
+	}
+}
+
+// sanitizeFilename 过滤 Windows/NAS 文件系统不支持的字符。
+func sanitizeFilename(s string) string {
+	replacer := strings.NewReplacer(
+		"*", "_",
+		"/", "_",
+		"\\", "_",
+		":", "_",
+		"?", "_",
+		"\"", "_",
+		"<", "_",
+		">", "_",
+		"|", "_",
+	)
+	return replacer.Replace(s)
+}
+
+// FinalizeAllureReport 生成带用户名和设备信息的 HTML 报告。
+func FinalizeAllureReport(dev *automator.Device, appName string) string {
+	if dev == nil || dev.ResultsDir == "" {
+		return ""
+	}
+
+	resDir := dev.ResultsDir
+
+	deviceStateMu.Lock()
+	if dev.User == "" {
+		dev.User = cachedUsers[dev.IP]
+	}
+	if dev.Project == "" {
+		dev.Project = cachedProjects[dev.IP]
+	}
+	deviceStateMu.Unlock()
+
+	if dev.Project != "" {
+		appName = dev.Project
+	}
+
+	if err := os.MkdirAll(resDir, 0755); err != nil {
+		log.Printf("⚠️ [%s] 创建 Allure 结果目录失败: %v", dev.IP, err)
+		return resDir
+	}
+
+	writeCategories(resDir)
+	writeExecutors(resDir, dev.IP)
+	writeEnvironment(resDir, appName, dev)
+
+	now := time.Now().Format("2006-01-02_15_04")
+	user := dev.User
+	if user == "" {
+		user = "Unknown"
+	} else {
+		user = sanitizeFilename(user)
+	}
+
+	cleanIP := sanitizeFilename(dev.IP)
+	safeAppName := sanitizeFilename(appName)
+	baseReportDir := config.GlobalConfig.Paths.GetReportDir()
+
+	runUUID := filepath.Base(resDir)
+	if parts := strings.Split(runUUID, "_"); len(parts) > 0 {
+		runUUID = parts[len(parts)-1]
+	}
+	if runUUID == "" || runUUID == "." || runUUID == string(filepath.Separator) {
+		runUUID = uuid.New().String()[:8]
+	}
+
+	folderName := fmt.Sprintf("%s_%s_%s_%s_%s", now, safeAppName, cleanIP, user, runUUID)
+	repDir := filepath.Join(baseReportDir, cleanIP, folderName)
+	absRepDir, err := filepath.Abs(repDir)
+	if err != nil {
+		absRepDir = repDir
+	}
+
+	fmt.Printf("📊 [%s] 正在生成报告...\n", dev.IP)
+	generated, allureErr := runAllureGenerate(resDir, absRepDir)
+	if allureErr != nil {
+		log.Printf("⚠️ [%s] %v | 原始结果保留在: %s", dev.IP, allureErr, resDir)
+		return resDir
+	}
+	if !generated {
+		log.Printf("ℹ️ [%s] Allure HTML 编译已关闭 | 原始结果保留在: %s", dev.IP, resDir)
+		return resDir
+	}
+
+	// 仅在 HTML 确认生成成功后清理原始 JSON 和附件。
+	if err := os.RemoveAll(resDir); err != nil {
+		log.Printf("⚠️ [%s] HTML 已生成，但清理原始结果目录失败: %v", dev.IP, err)
+	}
+
+	dev.User = ""
+	deviceStateMu.Lock()
+	cachedUsers[dev.IP] = ""
+	cachedProjects[dev.IP] = ""
+	deviceStateMu.Unlock()
+	dev.Steps = nil
+	dev.Logs = nil
+	return absRepDir
+}
+
+// GenerateFinalSummary 生成设备级汇总报告。
+// 即使 App 子任务报告被过滤，该汇总报告仍按原有逻辑生成。
+func GenerateFinalSummary(dev *automator.Device) {
+	if dev == nil {
+		return
+	}
+
+	now := time.Now().Format("2006-01-02_15_04")
+	title := fmt.Sprintf("✅ 所有任务完成_%s_%s", dev.IP, now)
+	cleanIP := sanitizeFilename(dev.IP)
+
+	baseRes := config.GlobalConfig.Paths.ResultDir
+	summaryFolderName := fmt.Sprintf("SUMMARY_%s_%s", cleanIP, now)
+	resDir := filepath.Join(baseRes, cleanIP, summaryFolderName)
+
+	// 修复此前 environment.properties 报 no such file or directory：
+	// 必须先创建汇总结果目录，再写入日志、附件和 JSON。
+	if err := os.MkdirAll(resDir, 0755); err != nil {
+		log.Printf("⚠️ [%s] 创建汇总结果目录失败: %v", dev.IP, err)
+		return
+	}
+
+	globalAttaches := make([]automator.Attachment, 0, 1)
+	if len(dev.Logs) > 0 {
+		logContent := strings.Join(dev.Logs, "\n")
+		logFileName := uuid.New().String() + "-stdout.txt"
+		if err := os.WriteFile(filepath.Join(resDir, logFileName), []byte(logContent), 0644); err != nil {
+			log.Printf("⚠️ [%s] 写入汇总日志附件失败: %v", dev.IP, err)
+		} else {
+			globalAttaches = append(globalAttaches, automator.Attachment{
+				Name: "Console Log", Source: logFileName, Type: "text/plain",
+			})
+		}
+	}
+
+	for _, step := range dev.Steps {
+		for _, attach := range step.Attachments {
+			if len(attach.Data) == 0 {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(resDir, attach.Source), attach.Data, 0644); err != nil {
+				log.Printf("⚠️ [%s] 写入汇总附件 %s 失败: %v", dev.IP, attach.Source, err)
+			}
+		}
+	}
+
+	nowMS := time.Now().UnixMilli()
+	combinedSteps := []automator.Step{
+		{
+			Name:   "设备任务执行完毕",
+			Status: "passed",
+			Stage:  "finished",
+			Start:  nowMS,
+			Stop:   nowMS + 100,
+		},
+	}
+	if len(dev.Steps) > 0 {
+		combinedSteps = append(combinedSteps, dev.Steps...)
+	}
+
+	res := AllureResult{
+		UUID:        uuid.New().String(),
+		Name:        title,
+		Status:      "passed",
+		Start:       nowMS,
+		Stop:        nowMS + 500,
+		Steps:       combinedSteps,
+		Attachments: globalAttaches,
+		Labels: []map[string]string{
+			{"name": "suite", "value": "任务总结报告"},
+			{"name": "host", "value": dev.IP},
+		},
+	}
+
+	data, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		log.Printf("⚠️ [%s] 序列化汇总 Allure 结果失败: %v", dev.IP, err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(resDir, res.UUID+"-result.json"), data, 0644); err != nil {
+		log.Printf("⚠️ [%s] 写入汇总 Allure 结果失败: %v", dev.IP, err)
+		return
+	}
+
+	baseRep := config.GlobalConfig.Paths.GetReportDir()
+	repDir := filepath.Join(baseRep, cleanIP, summaryFolderName)
+	absRepDir, err := filepath.Abs(repDir)
+	if err != nil {
+		absRepDir = repDir
+	}
+
+	writeEnvironment(resDir, "汇总任务", dev)
+	writeExecutors(resDir, dev.IP)
+
+	generated, allureErr := runAllureGenerate(resDir, absRepDir)
+	if allureErr != nil {
+		log.Printf("⚠️ [%s] 汇总 HTML 生成失败: %v | JSON 保留在: %s", dev.IP, allureErr, resDir)
+	} else if !generated {
+		log.Printf("ℹ️ [%s] Allure HTML 编译已关闭 | 汇总 JSON 保留在: %s", dev.IP, resDir)
+	} else {
+		log.Printf("[%s] 🏆 汇总 HTML 报告已生成: %s", dev.IP, absRepDir)
+		if err := os.RemoveAll(resDir); err != nil {
+			log.Printf("⚠️ [%s] 清理汇总原始结果失败: %v", dev.IP, err)
+		}
+	}
+
+	dev.Steps = nil
+	dev.Logs = nil
+}

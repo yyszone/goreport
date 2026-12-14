@@ -1,0 +1,327 @@
+// Package reportengine converts Allure 2 result JSON into a self-contained static Gouia report.
+package reportengine
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+//go:embed web/app.css web/app.js
+var assets embed.FS
+
+type Label struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+type Attachment struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Type   string `json:"type"`
+}
+type Step struct {
+	Name          string `json:"name"`
+	Status        string `json:"status"`
+	Stage         string `json:"stage"`
+	Start         int64  `json:"start"`
+	Stop          int64  `json:"stop"`
+	Duration      int64  `json:"duration"`
+	Error         string `json:"error"`
+	StatusDetails struct {
+		Message string `json:"message"`
+		Trace   string `json:"trace"`
+	} `json:"statusDetails"`
+	Steps       []Step       `json:"steps"`
+	Attachments []Attachment `json:"attachments"`
+}
+type Case struct {
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	FullName    string       `json:"fullName"`
+	Status      string       `json:"status"`
+	Stage       string       `json:"stage"`
+	Start       int64        `json:"start"`
+	Stop        int64        `json:"stop"`
+	Duration    int64        `json:"duration"`
+	Suite       string       `json:"suite"`
+	ParentSuite string       `json:"parentSuite"`
+	Package     string       `json:"package"`
+	Feature     string       `json:"feature"`
+	Host        string       `json:"host"`
+	Error       string       `json:"error"`
+	Trace       string       `json:"trace"`
+	Labels      []Label      `json:"labels"`
+	Steps       []Step       `json:"steps"`
+	Attachments []Attachment `json:"attachments"`
+}
+type Stats struct {
+	Total   int     `json:"total"`
+	Passed  int     `json:"passed"`
+	Failed  int     `json:"failed"`
+	Broken  int     `json:"broken"`
+	Skipped int     `json:"skipped"`
+	Unknown int     `json:"unknown"`
+	Rate    float64 `json:"rate"`
+}
+type Report struct {
+	Title       string            `json:"title"`
+	GeneratedAt time.Time         `json:"generatedAt"`
+	Start       int64             `json:"start"`
+	Stop        int64             `json:"stop"`
+	Duration    int64             `json:"duration"`
+	Stats       Stats             `json:"stats"`
+	Cases       []Case            `json:"cases"`
+	Environment map[string]string `json:"environment"`
+	Executor    map[string]any    `json:"executor"`
+	Categories  []map[string]any  `json:"categories"`
+}
+
+type allureResult struct {
+	UUID          string `json:"uuid"`
+	Name          string `json:"name"`
+	FullName      string `json:"fullName"`
+	Status        string `json:"status"`
+	Stage         string `json:"stage"`
+	Start         int64  `json:"start"`
+	Stop          int64  `json:"stop"`
+	StatusDetails struct {
+		Message string `json:"message"`
+		Trace   string `json:"trace"`
+	} `json:"statusDetails"`
+	Labels      []Label      `json:"labels"`
+	Steps       []Step       `json:"steps"`
+	Attachments []Attachment `json:"attachments"`
+}
+
+// Generate reads Allure result files and writes index.html, app.css, app.js and copied attachments.
+func Generate(resultsDir, reportDir string) error {
+	entries, err := os.ReadDir(resultsDir)
+	if err != nil {
+		return fmt.Errorf("read allure results: %w", err)
+	}
+	r := Report{Title: "Gouia 自动化测试报告", GeneratedAt: time.Now(), Environment: map[string]string{}, Executor: map[string]any{}}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), "-result.json") {
+			continue
+		}
+		b, er := os.ReadFile(filepath.Join(resultsDir, e.Name()))
+		if er != nil {
+			return er
+		}
+		var raw allureResult
+		if er = json.Unmarshal(b, &raw); er != nil {
+			return fmt.Errorf("parse %s: %w", e.Name(), er)
+		}
+		c := Case{ID: raw.UUID, Name: raw.Name, FullName: raw.FullName, Status: normalizeStatus(raw.Status), Stage: raw.Stage, Start: raw.Start, Stop: raw.Stop, Duration: max64(0, raw.Stop-raw.Start), Error: raw.StatusDetails.Message, Trace: raw.StatusDetails.Trace, Labels: raw.Labels, Steps: raw.Steps, Attachments: raw.Attachments}
+		for _, l := range raw.Labels {
+			switch strings.ToLower(l.Name) {
+			case "suite":
+				c.Suite = l.Value
+			case "parentsuite":
+				c.ParentSuite = l.Value
+			case "package":
+				c.Package = l.Value
+			case "host", "thread":
+				if c.Host == "" {
+					c.Host = l.Value
+				}
+			case "feature":
+				c.Feature = l.Value
+			}
+		}
+		if c.Suite == "" {
+			c.Suite = "未分类"
+		}
+		if c.Name == "" {
+			c.Name = "未命名用例"
+		}
+		c.Steps = normalizeSteps(c.Steps)
+		copyCaseAttachments(resultsDir, reportDir, &c)
+		r.Cases = append(r.Cases, c)
+	}
+	for _, c := range r.Cases {
+		r.Stats.Total++
+		switch c.Status {
+		case "passed":
+			r.Stats.Passed++
+		case "failed":
+			r.Stats.Failed++
+		case "broken":
+			r.Stats.Broken++
+		case "skipped":
+			r.Stats.Skipped++
+		default:
+			r.Stats.Unknown++
+		}
+		if c.Start > 0 && (r.Start == 0 || c.Start < r.Start) {
+			r.Start = c.Start
+		}
+		if c.Stop > r.Stop {
+			r.Stop = c.Stop
+		}
+	}
+	if r.Stats.Total > 0 {
+		r.Stats.Rate = float64(r.Stats.Passed) * 100 / float64(r.Stats.Total)
+	}
+	r.Duration = max64(0, r.Stop-r.Start)
+	readJSON(filepath.Join(resultsDir, "environment.json"), &r.Environment)
+	if len(r.Environment) == 0 {
+		r.Environment = readProperties(filepath.Join(resultsDir, "environment.properties"))
+	}
+	readJSON(filepath.Join(resultsDir, "executor.json"), &r.Executor)
+	readJSON(filepath.Join(resultsDir, "categories.json"), &r.Categories)
+	sort.SliceStable(r.Cases, func(i, j int) bool { return r.Cases[i].Start < r.Cases[j].Start })
+	return writeReport(reportDir, r)
+}
+func normalizeStatus(s string) string {
+	switch strings.ToLower(s) {
+	case "passed", "failed", "broken", "skipped":
+		return strings.ToLower(s)
+	default:
+		return "unknown"
+	}
+}
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+func readJSON(path string, v any) {
+	b, e := os.ReadFile(path)
+	if e == nil {
+		_ = json.Unmarshal(b, v)
+	}
+}
+func normalizeSteps(steps []Step) []Step {
+	for i := range steps {
+		if steps[i].Error == "" {
+			steps[i].Error = steps[i].StatusDetails.Message
+		}
+		if steps[i].Duration == 0 && steps[i].Start > 0 && steps[i].Stop >= steps[i].Start {
+			steps[i].Duration = steps[i].Stop - steps[i].Start
+		}
+		steps[i].Steps = normalizeSteps(steps[i].Steps)
+	}
+	return steps
+}
+
+func copyCaseAttachments(src, dst string, c *Case) {
+	copyAttachments(src, dst, c.Attachments)
+	copyStepAttachments(src, dst, c.Steps)
+}
+
+func copyStepAttachments(src, dst string, steps []Step) {
+	for i := range steps {
+		copyAttachments(src, dst, steps[i].Attachments)
+		copyStepAttachments(src, dst, steps[i].Steps)
+	}
+}
+
+func copyAttachments(src, dst string, attachments []Attachment) {
+	for i := range attachments {
+		a := &attachments[i]
+		if a.Source == "" {
+			continue
+		}
+		// Allure 的 source 是结果目录内的相对文件名；只取文件名，阻止路径穿越。
+		clean := filepath.Base(filepath.Clean(a.Source))
+		if clean == "." || clean == string(filepath.Separator) {
+			continue
+		}
+		from := filepath.Join(src, clean)
+		targetDir := filepath.Join(dst, "data", "attachments")
+		if os.MkdirAll(targetDir, 0755) != nil {
+			continue
+		}
+		to := filepath.Join(targetDir, clean)
+		if copyFile(from, to) == nil {
+			a.Source = "data/attachments/" + clean
+		}
+	}
+}
+
+func readProperties(path string) map[string]string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return map[string]string{}
+	}
+	out := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimPrefix(string(b), "\ufeff"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
+			continue
+		}
+		i := strings.IndexAny(line, "=:")
+		if i <= 0 {
+			continue
+		}
+		key, value := strings.TrimSpace(line[:i]), strings.TrimSpace(line[i+1:])
+		if key != "" {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+func copyFile(src, dst string) error {
+	in, e := os.Open(src)
+	if e != nil {
+		return e
+	}
+	defer in.Close()
+	out, e := os.Create(dst)
+	if e != nil {
+		return e
+	}
+	_, e = io.Copy(out, in)
+	ce := out.Close()
+	if e != nil {
+		return e
+	}
+	return ce
+}
+func writeReport(dir string, r Report) error {
+	if e := os.MkdirAll(dir, 0755); e != nil {
+		return e
+	}
+	for _, name := range []string{"app.css", "app.js"} {
+		b, e := assets.ReadFile("web/" + name)
+		if e != nil {
+			return e
+		}
+		if e = os.WriteFile(filepath.Join(dir, name), b, 0644); e != nil {
+			return e
+		}
+	}
+	data, e := json.Marshal(r)
+	if e != nil {
+		return e
+	}
+	if e = os.WriteFile(filepath.Join(dir, "report.json"), data, 0644); e != nil {
+		return e
+	}
+	f, e := os.Create(filepath.Join(dir, "index.html"))
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	_, e = io.WriteString(f, htmlPage)
+	if e != nil {
+		return e
+	}
+	_, e = fmt.Fprintf(f, "<script>window.REPORT_DATA=%s;</script><script src=\"app.js\"></script></body></html>", template.JS(string(data)))
+	return e
+}
+
+const htmlPage = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Gouia 测试报告</title><link rel="stylesheet" href="app.css"></head><body><div class="shell"><aside class="sidebar" id="sidebar"><div class="brand"><span class="brand-mark">G</span><span>Gouia <small>TEST REPORT</small></span></div><nav id="nav"><a class="active" href="#overview" data-page="overview">⌂ 总览</a><a href="#categories" data-page="categories">⚑ 类别</a><a href="#suites" data-page="suites">▣ 测试套件</a><a href="#graph" data-page="graph">▥ 图表</a><a href="#timeline" data-page="timeline">◷ 时间线</a><a href="#behaviors" data-page="behaviors">☷ 功能</a><a href="#packages" data-page="packages">▤ 包</a><a href="#environment" data-page="environment">⌘ 环境</a></nav><div class="side-bottom"><button id="themeBtn" class="side-action">◐ <span>切换主题</span></button><div class="side-foot">Powered by Go · No Java</div></div></aside><main class="main"><header class="topbar"><button class="mobile-menu" id="menuBtn">☰</button><div><div class="eyebrow">GOUIA TEST REPORT</div><h1 id="reportTitle">测试报告</h1></div><div class="top-actions"><span class="live-dot">报告已生成</span><button class="icon-btn" id="printBtn">⇩</button></div></header>
+<section id="overview" class="page active"><div class="dashboard-grid"><div class="dashboard-col"><article class="panel widget summary-widget"><div class="widget-title">执行摘要</div><div class="summary-layout"><div><h2 id="reportTitleInline">自动化测试报告</h2><div class="muted" id="dateRange"></div><div class="summary-total"><strong id="total">0</strong><span>测试用例</span></div><div class="summary-duration" id="duration">执行耗时 —</div></div><div class="donut-wrap"><div class="donut" id="donut"><div><strong id="rate">0%</strong><small>通过率</small></div></div></div></div><div class="legend" id="legend"></div><div class="summary-stats"><div><b id="passed">0</b><span>通过</span></div><div><b id="failed">0</b><span>失败</span></div><div><b id="broken">0</b><span>异常</span></div><div><b id="skipped">0</b><span>跳过</span></div></div></article><article class="panel widget"><div class="widget-title">测试套件 <small id="suiteCount"></small></div><div id="suitePreview" class="widget-table"></div><button class="widget-more" data-goto="suites">显示所有</button></article><article class="panel widget"><div class="widget-title">环境</div><div id="envPreview" class="widget-table"></div><button class="widget-more" data-goto="environment">显示所有</button></article><article class="panel widget"><div class="widget-title">功能场景 <small id="behaviorCount"></small></div><div id="behaviorPreview" class="widget-table"></div><button class="widget-more" data-goto="behaviors">显示所有</button></article></div><div class="dashboard-col"><article class="panel widget"><div class="widget-title">趋势</div><div class="trend-empty">暂无历史趋势数据</div></article><article class="panel widget"><div class="widget-title">类别 <small id="categoryCount"></small></div><div id="categoryPreview" class="widget-table"></div><button class="widget-more" data-goto="categories">显示所有</button></article><article class="panel widget"><div class="widget-title">运行器</div><div id="executorPreview" class="widget-table"></div></article></div></div><div class="section-head"><div><div class="eyebrow">LATEST RESULTS</div><h2>最近执行用例</h2></div><button class="text-btn" data-goto="suites">查看全部 →</button></div><div class="panel table-panel"><div class="table-toolbar"><div class="search"><input id="quickSearch" placeholder="搜索测试用例、设备或错误..."></div><select id="quickStatus"><option value="all">全部状态</option><option value="passed">通过</option><option value="failed">失败</option><option value="broken">异常</option><option value="skipped">跳过</option></select></div><div id="recentCases"></div></div></section>
+<section id="suites" class="page"><div class="section-head"><div><div class="eyebrow">SUITES</div><h2>测试套件</h2><p class="muted">按套件层级浏览用例，展开用例查看步骤、错误和附件</p></div></div><div class="panel suite-panel"><div class="table-toolbar"><div class="search"><input id="caseSearch" placeholder="搜索用例名称、套件、主机、错误..."></div><select id="caseStatus"><option value="all">全部状态</option><option value="passed">通过</option><option value="failed">失败</option><option value="broken">异常</option><option value="skipped">跳过</option></select><button id="expandAll" class="text-btn">全部展开</button><button id="collapseAll" class="text-btn">全部折叠</button></div><div id="suiteTree" class="suite-tree"></div></div></section>
+<section id="categories" class="page"><div class="section-head"><h2>失败类别</h2></div><div id="categoryCards" class="category-grid"></div></section><section id="graph" class="page"><div class="section-head"><h2>执行图表</h2></div><div class="two-col"><article class="panel"><h3>用例状态</h3><div id="graphBars" class="status-bars large"></div></article><article class="panel"><h3>耗时最长的用例</h3><div id="durationBars" class="duration-bars"></div></article></div><article class="panel chart-panel"><h3>用例执行时间分布</h3><div id="timelineChart" class="mini-timeline"></div></article></section><section id="timeline" class="page"><div class="section-head"><h2>执行时间线</h2></div><div class="panel timeline-panel" id="timelineList"></div></section><section id="behaviors" class="page"><div class="section-head"><h2>功能场景</h2></div><div class="panel suite-panel"><div id="behaviorTree" class="suite-tree"></div></div></section><section id="packages" class="page"><div class="section-head"><h2>包</h2></div><div class="panel suite-panel"><div id="packageTree" class="suite-tree"></div></div></section><section id="environment" class="page"><div class="section-head"><h2>运行环境</h2></div><div class="two-col"><article class="panel"><h3>环境变量</h3><div id="envAll" class="kv-list"></div></article><article class="panel"><h3>执行器信息</h3><div id="executor" class="kv-list"></div></article></div></section><footer>Gouia Report Engine <span>纯 Go 生成 · 静态 HTML · 无 Java 依赖</span></footer></main></div><div id="toast" class="toast"></div>`

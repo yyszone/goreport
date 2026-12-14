@@ -1,0 +1,93 @@
+(() => {
+  'use strict';
+  const D = window.REPORT_DATA || {};
+  const $ = id => document.getElementById(id);
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const cases = Array.isArray(D.cases) ? D.cases : [];
+  const stats = D.stats || {};
+  const statusText = {passed:'通过',failed:'失败',broken:'异常',skipped:'跳过',unknown:'未知'};
+  const statusIcon = {passed:'✓',failed:'✕',broken:'!',skipped:'Ⅱ',unknown:'?' };
+  const ms = n => { n=Number(n)||0; if(n<1000)return `${n}ms`; if(n<60000)return `${(n/1000).toFixed(n%1000?1:0)}s`; return `${Math.floor(n/60000)}m ${Math.floor(n%60000/1000)}s`; };
+  const set = (id, html) => { if($(id)) $(id).innerHTML=html; };
+  const getStatus = s => statusText[s] ? s : 'unknown';
+  const caseRow = (c,i) => `<div class="case-row status-${getStatus(c.status)}"><span class="status-icon">${statusIcon[getStatus(c.status)]}</span><span class="case-name" title="${esc(c.name)}">${esc(c.name)}</span><span class="case-meta">${esc(statusText[getStatus(c.status)])}</span><span class="case-meta">${ms(c.duration)}</span></div>`;
+  function groupBy(items, keyFn){const m=new Map();items.forEach(x=>{const k=keyFn(x)||'未分类';if(!m.has(k))m.set(k,[]);m.get(k).push(x)});return m;}
+  function renderSummary(){
+    const total=Number(stats.total ?? cases.length), passed=Number(stats.passed||0), failed=Number(stats.failed||0), broken=Number(stats.broken||0), skipped=Number(stats.skipped||0), rate=Number(stats.rate ?? (total?(passed/total*100):0));
+    [['total',total],['passed',passed],['failed',failed],['broken',broken],['skipped',skipped],['rate',`${rate.toFixed(0)}%`]].forEach(([id,v])=>{if($(id))$(id).textContent=v});
+    if($('reportTitle'))$('reportTitle').textContent=D.title||'测试报告'; if($('reportTitleInline'))$('reportTitleInline').textContent=D.title||'自动化测试报告';
+    if($('dateRange'))$('dateRange').textContent=D.generatedAt?new Date(D.generatedAt).toLocaleString():'报告生成时间未知';
+    if($('duration'))$('duration').textContent=`执行耗时 ${ms(D.duration)}`;
+    if($('donut'))$('donut').style.background=`conic-gradient(var(--green) 0 ${Math.max(0,Math.min(100,rate))}%, #e9edf1 ${Math.max(0,Math.min(100,rate))}% 100%)`;
+    set('legend',[['passed',passed],['failed',failed],['broken',broken],['skipped',skipped]].map(([s,n])=>`<span style="--c:var(--${s==='passed'?'green':s==='failed'?'red':s==='broken'?'orange':'gray'})">${statusText[s]} ${n}</span>`).join(''));
+    set('recentCases',cases.slice().sort((a,b)=>(b.stop||0)-(a.stop||0)).slice(0,8).map(caseRow).join('')||'<div class="empty-state">暂无测试用例</div>');
+    set('statusBars',barHTML([['通过',passed,'green'],['失败',failed,'red'],['异常',broken,'orange'],['跳过',skipped,'gray']],total));
+    set('graphBars',barHTML([['通过',passed,'green'],['失败',failed,'red'],['异常',broken,'orange'],['跳过',skipped,'gray']],total));
+  }
+  function barHTML(rows,total){return rows.map(([name,n,color])=>`<div class="bar-row"><span>${name}</span><div class="bar-track"><div class="bar-fill" style="--c:var(--${color});width:${total?100*n/total:0}%"></div></div><b>${n}</b></div>`).join('')}
+  function renderTree(target, items, keyFn){
+    const groups=groupBy(items,keyFn); let html='';
+    for(const [name,list] of groups){const counts=['passed','failed','broken','skipped'].map(s=>[s,list.filter(c=>getStatus(c.status)===s).length]).filter(x=>x[1]);
+      html+=`<div class="tree-group"><div class="tree-group-head"><span class="tree-caret">▾</span><span class="tree-group-name">${esc(name)}</span><span class="tree-counts">${counts.map(([s,n])=>`<span class="count-pill ${s}">${n}</span>`).join('')}<span class="count-pill">${list.length}</span></span></div><div class="tree-children">${list.map((c,i)=>renderCase(c,i)).join('')}</div></div>`;
+    }
+    set(target,html||'<div class="empty-state">没有匹配的测试用例</div>');
+  }
+  function renderCase(c,i){const s=getStatus(c.status);const steps=(c.steps||[]).map(st=>`<li><b class="status-${getStatus(st.status)}">${esc(st.name)}</b> <span class="muted">${esc(statusText[getStatus(st.status)])} · ${ms(st.duration)}</span>${st.error?`<div class="error-box">${esc(st.error)}</div>`:''}${st.steps?.length?`<ul>${st.steps.map(x=>`<li>${esc(x.name)} — ${esc(statusText[getStatus(x.status)])}</li>`).join('')}</ul>`:''}</li>`).join('');
+    const at=(c.attachments||[]).map(a=>`<a href="${esc(a.source||a.url||'#')}" target="_blank" rel="noopener">${esc(a.name||a.source||'附件')}</a>`).join('');
+    return `<div class="tree-case status-${s}"><div class="tree-case-head"><span class="status-icon">${statusIcon[s]}</span><span class="tree-case-order">#${i+1}</span><span class="tree-case-name" title="${esc(c.fullName||c.name)}">${esc(c.name||'未命名用例')}</span><span class="tree-case-duration">${ms(c.duration)}</span><span class="tree-caret">⌄</span></div><div class="tree-case-detail"><div class="detail-grid"><span class="detail-label">完整名称</span><span class="detail-value">${esc(c.fullName||c.name)}</span><span class="detail-label">状态</span><span class="detail-value">${esc(statusText[s])}</span><span class="detail-label">所属套件</span><span class="detail-value">${esc(c.suite||'未分类')}</span><span class="detail-label">主机 / 设备</span><span class="detail-value">${esc(c.host||'—')}</span><span class="detail-label">执行耗时</span><span class="detail-value">${ms(c.duration)}</span></div>${steps?`<h4>执行步骤</h4><ol class="step-list">${steps}</ol>`:''}${c.error||c.trace?`<div class="error-box">${esc([c.error,c.trace].filter(Boolean).join('\n\n'))}</div>`:''}${at?`<div class="attachment-list">${at}</div>`:''}</div></div>`;
+  }
+  function renderWidgets(){
+    const suites=groupBy(cases,c=>c.parentSuite||c.suite||'未分类');
+    set('suiteCount',`${suites.size} 项`); set('suitePreview',[...suites].slice(0,5).map(([n,a])=>`<div class="widget-row"><span class="row-name">${esc(n)}</span><span class="mini-bar"><i style="width:${a.length?100*a.filter(c=>c.status==='passed').length/a.length:0}%"></i></span><span class="row-value">${a.length}</span></div>`).join('')||'<div class="empty-state">暂无套件</div>');
+    const env=D.environment||{}; const envEntries=Object.entries(env); set('envPreview',envEntries.slice(0,5).map(([k,v])=>`<div class="widget-row"><span class="row-name">${esc(k)}</span><span class="row-value">${esc(v)}</span></div>`).join('')||'<div class="empty-state">暂无环境信息</div>');
+    set('envAll',kvHTML(env)); set('executor',kvHTML(D.executor||{})); set('executorPreview',Object.entries(D.executor||{}).slice(0,5).map(([k,v])=>`<div class="widget-row"><span class="row-name">${esc(k)}</span><span class="row-value">${esc(v)}</span></div>`).join('')||'<div class="empty-state">暂无运行器信息</div>');
+    const cats=D.categories||[];set('categoryCount',`${cats.length} 项`);set('categoryPreview',cats.slice(0,5).map(c=>`<div class="widget-row"><span class="row-name">${esc(c.name||c.message||'未分类')}</span><span class="row-value">${esc(c.matched||c.count||'')}</span></div>`).join('')||'<div class="empty-state">暂无失败类别</div>');
+    set('categoryCards',cats.map(c=>`<article class="category-card"><strong>${esc(c.name||'未分类')}</strong><p>${esc(c.message||c.description||'')}</p><small class="muted">${esc(c.matched||c.count||'')}</small></article>`).join('')||'<div class="empty-state">暂无失败类别</div>');
+    const behaviors=groupBy(cases,c=>(c.labels||[]).find(x=>x.name==='feature')?.value||c.feature||'未分类');set('behaviorCount',`${behaviors.size} 项`);set('behaviorPreview',[...behaviors].slice(0,5).map(([n,a])=>`<div class="widget-row"><span class="row-name">${esc(n)}</span><span class="row-value">${a.length}</span></div>`).join('')||'<div class="empty-state">暂无功能标签</div>');
+    renderTree('behaviorTree',cases,c=>(c.labels||[]).filter(x=>['epic','feature','story'].includes(x.name)).map(x=>`${x.name}: ${x.value}`).join(' / ')||c.feature||'未分类');
+    renderTree('packageTree',cases,c=>c.package||((c.labels||[]).find(x=>x.name==='package')||{}).value||'未标注 package');
+    const longest=cases.slice().sort((a,b)=>(b.duration||0)-(a.duration||0)).slice(0,7),max=Math.max(1,...longest.map(c=>c.duration||0));set('durationBars',longest.map(c=>`<div class="duration-row"><span title="${esc(c.name)}">${esc(c.name)}</span><div class="duration-track"><i style="width:${100*(c.duration||0)/max}%"></i></div><b>${ms(c.duration)}</b></div>`).join('')||'<div class="empty-state">暂无数据</div>');
+    set('timelineChart',cases.map(c=>`<div class="timeline-column" style="--c:var(--${c.status==='passed'?'green':c.status==='failed'?'red':c.status==='broken'?'orange':'gray'});height:${Math.max(5,100*(c.duration||0)/Math.max(1,...cases.map(x=>x.duration||0)))}%" data-name="${esc(c.name)}"></div>`).join(''));
+    set('timelineList',cases.slice().sort((a,b)=>(a.start||0)-(b.start||0)).map(c=>`<div class="timeline-item status-${getStatus(c.status)}"><span class="muted">${c.start?new Date(c.start).toLocaleTimeString():'—'}</span><i class="timeline-dot"></i><span>${esc(c.name)}</span><b>${ms(c.duration)}</b></div>`).join('')||'<div class="empty-state">暂无时间线数据</div>');
+  }
+  function kvHTML(obj){const e=Object.entries(obj||{});return e.map(([k,v])=>`<div class="kv-row"><span class="kv-key">${esc(k)}</span><span class="kv-value">${esc(v)}</span></div>`).join('')||'<div class="empty-state">暂无数据</div>'}
+  function applyFilters(){const q=($('caseSearch')?.value||'').toLowerCase(),s=$('caseStatus')?.value||'all';const filtered=cases.filter(c=>(s==='all'||c.status===s)&&[c.name,c.fullName,c.suite,c.host,c.error].join(' ').toLowerCase().includes(q));renderTree('suiteTree',filtered,c=>c.parentSuite||c.suite||'未分类');}
+  function showPage(id, updateHash=true){
+    const page=$(id);
+    if(!page || !page.classList.contains('page')) return false;
+    document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p===page));
+    document.querySelectorAll('#nav a[data-page]').forEach(a=>{
+      const active=a.dataset.page===id;
+      a.classList.toggle('active',active);
+      if(active) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
+    });
+    if(updateHash && location.hash!==`#${id}`) history.replaceState(null,'',`#${id}`);
+    $('sidebar')?.classList.remove('open');
+    window.scrollTo({top:0,behavior:'auto'});
+    return true;
+  }
+  // 导航栏单独绑定，避免其他组件的事件代理影响菜单点击。
+  $('nav')?.addEventListener('click',e=>{
+    const link=e.target.closest('a[data-page]');
+    if(!link || !$('nav')?.contains(link)) return;
+    e.preventDefault();
+    showPage(link.dataset.page);
+  });
+  // 首页卡片中的“显示所有 / 查看全部”入口。
+  document.addEventListener('click',e=>{
+    const go=e.target.closest('[data-goto]');
+    if(go){e.preventDefault();showPage(go.dataset.goto);return;}
+    const group=e.target.closest('.tree-group-head');
+    if(group){group.parentElement.classList.toggle('collapsed');return;}
+    const head=e.target.closest('.tree-case-head');
+    if(head) head.parentElement.classList.toggle('open');
+  });
+  // 支持浏览器前进/后退和直接打开 #behaviors 等页面链接。
+  window.addEventListener('hashchange',()=>showPage((location.hash||'#overview').slice(1),false));
+  $('caseSearch')?.addEventListener('input',applyFilters);$('caseStatus')?.addEventListener('change',applyFilters);
+  $('quickSearch')?.addEventListener('input',()=>{const q=$('quickSearch').value.toLowerCase();set('recentCases',cases.filter(c=>[c.name,c.host,c.error].join(' ').toLowerCase().includes(q)).slice(0,20).map(caseRow).join('')||'<div class="empty-state">没有匹配结果</div>')});
+  $('quickStatus')?.addEventListener('change',()=>{const s=$('quickStatus').value;set('recentCases',cases.filter(c=>s==='all'||c.status===s).slice(0,20).map(caseRow).join('')||'<div class="empty-state">没有匹配结果</div>')});
+  $('expandAll')?.addEventListener('click',()=>document.querySelectorAll('.tree-group').forEach(x=>x.classList.remove('collapsed')));$('collapseAll')?.addEventListener('click',()=>document.querySelectorAll('.tree-group').forEach(x=>x.classList.add('collapsed')));
+  $('themeBtn')?.addEventListener('click',()=>document.body.classList.toggle('dark'));$('menuBtn')?.addEventListener('click',()=>$('sidebar')?.classList.toggle('open'));$('printBtn')?.addEventListener('click',()=>window.print());
+  const initial=(location.hash||'#overview').slice(1);renderSummary();renderWidgets();renderTree('suiteTree',cases,c=>c.parentSuite||c.suite||'未分类');if(document.getElementById(initial))showPage(initial);
+})();
