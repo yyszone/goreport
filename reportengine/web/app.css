@@ -16,3 +16,34 @@
 .build-meta{float:right;cursor:help}
 .console-attachment{border-left:3px solid var(--blue)}
 @media(max-width:760px){.inline-attachment iframe{height:360px}.build-meta{float:none;display:block;margin-top:5px}}
+
+/* Compact high-contrast state labels */
+.status-badge{display:inline-flex;align-items:center;justify-content:center;gap:3px;padding:2px 6px;border:1px solid transparent;border-radius:999px;font-size:10px;font-weight:700;line-height:1.45;white-space:nowrap;color:var(--c);background:var(--badge-bg)}
+.status-badge i{font-style:normal;font-size:11px;line-height:1}
+.status-badge.status-passed{--badge-bg:#e8f5ec;border-color:#cce9d5}
+.status-badge.status-failed{--badge-bg:#fdecee;border-color:#f6cfd2}
+.status-badge.status-broken{--badge-bg:#fff3df;border-color:#f0dfbc}
+.status-badge.status-skipped,.status-badge.status-unknown{--badge-bg:#eef1f4;border-color:#dfe4e9}
+.status-count{display:inline-flex;align-items:center;gap:6px}
+.status-count>b{font-size:11px;color:var(--text);font-weight:600}
+.case-row{grid-template-columns:auto minmax(0,1fr) 72px}
+.case-row>.status-badge{justify-self:start}
+.tree-case-head>.status-badge{min-width:48px}
+.tree-case-head .tree-case-name{padding-right:4px}
+.step-duration{font-size:10px;margin-left:2px}
+.step-name{font-weight:600}
+.count-pill{min-width:22px;padding:2px 6px}
+.count-pill.passed{background:#e8f5ec;color:#328653}
+.count-pill.failed{background:#fdecee;color:#c84c55}
+.count-pill.broken{background:#fff3df;color:#a96c1d}
+.count-pill.skipped,.count-pill.unknown{background:#eef1f4;color:#687482}
+.timeline-name{display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap}
+body.dark .status-badge.status-passed{--badge-bg:#21402e;border-color:#315d43}
+body.dark .status-badge.status-failed{--badge-bg:#48272d;border-color:#67343c}
+body.dark .status-badge.status-broken{--badge-bg:#493923;border-color:#6a5230}
+body.dark .status-badge.status-skipped,body.dark .status-badge.status-unknown{--badge-bg:#303a44;border-color:#44515e}
+body.dark .count-pill.passed{background:#254334;color:#8fd0a8}
+body.dark .count-pill.failed{background:#492b30;color:#f0a2a6}
+body.dark .count-pill.broken{background:#493923;color:#f0c17c}
+body.dark .count-pill.skipped,body.dark .count-pill.unknown{background:#303a44;color:#aebbc7}
+@media(max-width:760px){.case-row{grid-template-columns:auto minmax(0,1fr) 58px;gap:7px}.case-row .case-meta:last-child{display:block}.case-row .case-meta{font-size:10px}.tree-case-head{gap:7px}.tree-case-head>.status-badge{min-width:44px;padding:2px 4px}}

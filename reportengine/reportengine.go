@@ -28,56 +28,60 @@ type Label struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
+
+const maxInlineTextBytes = 64 * 1024
+
 type Attachment struct {
-	Name    string `json:"name"`
-	Source  string `json:"source"`
-	Type    string `json:"type"`
+	Name    string `json:"name,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Type    string `json:"type,omitempty"`
 	Content string `json:"content,omitempty"`
 	Size    int64  `json:"size,omitempty"`
 }
+type StatusDetails struct {
+	Message string `json:"message,omitempty"`
+	Trace   string `json:"trace,omitempty"`
+}
 type Step struct {
-	Name          string `json:"name"`
-	Status        string `json:"status"`
-	Stage         string `json:"stage"`
-	Start         int64  `json:"start"`
-	Stop          int64  `json:"stop"`
-	Duration      int64  `json:"duration"`
-	Error         string `json:"error"`
-	StatusDetails struct {
-		Message string `json:"message"`
-		Trace   string `json:"trace"`
-	} `json:"statusDetails"`
-	Steps       []Step       `json:"steps"`
-	Attachments []Attachment `json:"attachments"`
+	Name          string         `json:"name"`
+	Status        string         `json:"status,omitempty"`
+	Stage         string         `json:"stage,omitempty"`
+	Start         int64          `json:"start,omitempty"`
+	Stop          int64          `json:"stop,omitempty"`
+	Duration      int64          `json:"duration,omitempty"`
+	Error         string         `json:"error,omitempty"`
+	StatusDetails *StatusDetails `json:"statusDetails,omitempty"`
+	Steps         []Step         `json:"steps,omitempty"`
+	Attachments   []Attachment   `json:"attachments,omitempty"`
 }
 type Case struct {
-	ID          string       `json:"id"`
+	ID          string       `json:"id,omitempty"`
 	Name        string       `json:"name"`
-	FullName    string       `json:"fullName"`
+	FullName    string       `json:"fullName,omitempty"`
 	Status      string       `json:"status"`
-	Stage       string       `json:"stage"`
-	Start       int64        `json:"start"`
-	Stop        int64        `json:"stop"`
-	Duration    int64        `json:"duration"`
-	Suite       string       `json:"suite"`
-	ParentSuite string       `json:"parentSuite"`
-	Package     string       `json:"package"`
-	Feature     string       `json:"feature"`
-	Host        string       `json:"host"`
-	Error       string       `json:"error"`
-	Trace       string       `json:"trace"`
-	Labels      []Label      `json:"labels"`
-	Steps       []Step       `json:"steps"`
-	Attachments []Attachment `json:"attachments"`
+	Stage       string       `json:"stage,omitempty"`
+	Start       int64        `json:"start,omitempty"`
+	Stop        int64        `json:"stop,omitempty"`
+	Duration    int64        `json:"duration,omitempty"`
+	Suite       string       `json:"suite,omitempty"`
+	ParentSuite string       `json:"parentSuite,omitempty"`
+	Package     string       `json:"package,omitempty"`
+	Feature     string       `json:"feature,omitempty"`
+	Host        string       `json:"host,omitempty"`
+	Error       string       `json:"error,omitempty"`
+	Trace       string       `json:"trace,omitempty"`
+	Labels      []Label      `json:"labels,omitempty"`
+	Steps       []Step       `json:"steps,omitempty"`
+	Attachments []Attachment `json:"attachments,omitempty"`
 }
 type Stats struct {
 	Total   int     `json:"total"`
-	Passed  int     `json:"passed"`
-	Failed  int     `json:"failed"`
-	Broken  int     `json:"broken"`
-	Skipped int     `json:"skipped"`
-	Unknown int     `json:"unknown"`
-	Rate    float64 `json:"rate"`
+	Passed  int     `json:"passed,omitempty"`
+	Failed  int     `json:"failed,omitempty"`
+	Broken  int     `json:"broken,omitempty"`
+	Skipped int     `json:"skipped,omitempty"`
+	Unknown int     `json:"unknown,omitempty"`
+	Rate    float64 `json:"rate,omitempty"`
 }
 type Report struct {
 	Title       string            `json:"title"`
@@ -90,26 +94,23 @@ type Report struct {
 	Duration    int64             `json:"duration"`
 	Stats       Stats             `json:"stats"`
 	Cases       []Case            `json:"cases"`
-	Environment map[string]string `json:"environment"`
-	Executor    map[string]any    `json:"executor"`
-	Categories  []map[string]any  `json:"categories"`
+	Environment map[string]string `json:"environment,omitempty"`
+	Executor    map[string]any    `json:"executor,omitempty"`
+	Categories  []map[string]any  `json:"categories,omitempty"`
 }
 
 type allureResult struct {
-	UUID          string `json:"uuid"`
-	Name          string `json:"name"`
-	FullName      string `json:"fullName"`
-	Status        string `json:"status"`
-	Stage         string `json:"stage"`
-	Start         int64  `json:"start"`
-	Stop          int64  `json:"stop"`
-	StatusDetails struct {
-		Message string `json:"message"`
-		Trace   string `json:"trace"`
-	} `json:"statusDetails"`
-	Labels      []Label      `json:"labels"`
-	Steps       []Step       `json:"steps"`
-	Attachments []Attachment `json:"attachments"`
+	UUID          string         `json:"uuid"`
+	Name          string         `json:"name"`
+	FullName      string         `json:"fullName"`
+	Status        string         `json:"status"`
+	Stage         string         `json:"stage"`
+	Start         int64          `json:"start"`
+	Stop          int64          `json:"stop"`
+	StatusDetails *StatusDetails `json:"statusDetails"`
+	Labels        []Label        `json:"labels"`
+	Steps         []Step         `json:"steps"`
+	Attachments   []Attachment   `json:"attachments"`
 }
 
 // Generate reads Allure result files and writes index.html, app.css, app.js and copied attachments.
@@ -137,7 +138,11 @@ func Generate(resultsDir, reportDir string) error {
 		if er = json.Unmarshal(b, &raw); er != nil {
 			return fmt.Errorf("parse %s: %w", e.Name(), er)
 		}
-		c := Case{ID: raw.UUID, Name: raw.Name, FullName: raw.FullName, Status: normalizeStatus(raw.Status), Stage: raw.Stage, Start: raw.Start, Stop: raw.Stop, Duration: max64(0, raw.Stop-raw.Start), Error: raw.StatusDetails.Message, Trace: raw.StatusDetails.Trace, Labels: raw.Labels, Steps: raw.Steps, Attachments: raw.Attachments}
+		var errorMessage, errorTrace string
+		if raw.StatusDetails != nil {
+			errorMessage, errorTrace = raw.StatusDetails.Message, raw.StatusDetails.Trace
+		}
+		c := Case{ID: raw.UUID, Name: raw.Name, FullName: raw.FullName, Status: normalizeStatus(raw.Status), Stage: raw.Stage, Start: raw.Start, Stop: raw.Stop, Duration: max64(0, raw.Stop-raw.Start), Error: errorMessage, Trace: errorTrace, Labels: raw.Labels, Steps: raw.Steps, Attachments: raw.Attachments}
 		for _, l := range raw.Labels {
 			switch strings.ToLower(l.Name) {
 			case "suite":
@@ -220,7 +225,7 @@ func readJSON(path string, v any) {
 }
 func normalizeSteps(steps []Step) []Step {
 	for i := range steps {
-		if steps[i].Error == "" {
+		if steps[i].Error == "" && steps[i].StatusDetails != nil {
 			steps[i].Error = steps[i].StatusDetails.Message
 		}
 		if steps[i].Duration == 0 && steps[i].Start > 0 && steps[i].Stop >= steps[i].Start {
@@ -266,7 +271,7 @@ func copyAttachments(src, dst string, attachments []Attachment) {
 				a.Size = info.Size()
 			}
 			// 日志、文本和 HTML 布局直接嵌入报告数据，详情页可展开查看，不必跳转。
-			if isInlineText(a.Type) && a.Size <= 2*1024*1024 {
+			if isInlineText(a.Type) && a.Size <= maxInlineTextBytes {
 				if content, err := os.ReadFile(to); err == nil {
 					a.Content = string(content)
 				}
@@ -320,6 +325,61 @@ func copyFile(src, dst string) error {
 	}
 	return ce
 }
+
+// minifyCSS removes comments and redundant whitespace without changing quoted strings
+// or meaningful descendant-selector spaces.
+func minifyCSS(src []byte) []byte {
+	var out strings.Builder
+	out.Grow(len(src))
+	var quote byte
+	escaped, inComment, pendingSpace := false, false, false
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if inComment {
+			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+				inComment = false
+				i++
+			}
+			continue
+		}
+		if quote != 0 {
+			out.WriteByte(c)
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			inComment = true
+			i++
+			continue
+		}
+		if c == '\'' || c == '"' {
+			if pendingSpace && out.Len() > 0 {
+				out.WriteByte(' ')
+			}
+			pendingSpace = false
+			quote = c
+			out.WriteByte(c)
+			continue
+		}
+		if c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f' {
+			pendingSpace = true
+			continue
+		}
+		if pendingSpace && out.Len() > 0 {
+			out.WriteByte(' ')
+		}
+		pendingSpace = false
+		out.WriteByte(c)
+	}
+	return []byte(strings.TrimSpace(out.String()))
+}
+
 func writeReport(dir string, r Report) error {
 	if e := os.MkdirAll(dir, 0755); e != nil {
 		return e
@@ -329,6 +389,9 @@ func writeReport(dir string, r Report) error {
 		if e != nil {
 			return e
 		}
+		if name == "app.css" {
+			b = minifyCSS(b)
+		}
 		if e = os.WriteFile(filepath.Join(dir, name), b, 0644); e != nil {
 			return e
 		}
@@ -337,7 +400,21 @@ func writeReport(dir string, r Report) error {
 	if e != nil {
 		return e
 	}
-	if e = os.WriteFile(filepath.Join(dir, "report.json"), data, 0644); e != nil {
+	// Keep only compact navigation metadata in report.json. Full case/step/attachment
+	// data is embedded once in index.html so file:// offline viewing still works.
+	summary := struct {
+		Title       string    `json:"title"`
+		GeneratedAt time.Time `json:"generatedAt"`
+		Start       int64     `json:"start,omitempty"`
+		Stop        int64     `json:"stop,omitempty"`
+		Duration    int64     `json:"duration,omitempty"`
+		Stats       Stats     `json:"stats"`
+	}{r.Title, r.GeneratedAt, r.Start, r.Stop, r.Duration, r.Stats}
+	summaryData, e := json.Marshal(summary)
+	if e != nil {
+		return e
+	}
+	if e = os.WriteFile(filepath.Join(dir, "report.json"), summaryData, 0644); e != nil {
 		return e
 	}
 	f, e := os.Create(filepath.Join(dir, "index.html"))

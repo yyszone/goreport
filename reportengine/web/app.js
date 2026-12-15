@@ -6,11 +6,12 @@
   const cases = Array.isArray(D.cases) ? D.cases : [];
   const stats = D.stats || {};
   const statusText = {passed:'通过',failed:'失败',broken:'异常',skipped:'跳过',unknown:'未知'};
-  const statusIcon = {passed:'✓',failed:'✕',broken:'!',skipped:'Ⅱ',unknown:'?' };
+  const statusIcon = {passed:'✓',failed:'×',broken:'!',skipped:'↷',unknown:'?' };
   const ms = n => { n=Number(n)||0; if(n<1000)return `${n}ms`; if(n<60000)return `${(n/1000).toFixed(n%1000?1:0)}s`; return `${Math.floor(n/60000)}m ${Math.floor(n%60000/1000)}s`; };
   const set = (id, html) => { if($(id)) $(id).innerHTML=html; };
   const getStatus = s => statusText[s] ? s : 'unknown';
-  const caseRow = (c,i) => `<div class="case-row status-${getStatus(c.status)}"><span class="status-icon">${statusIcon[getStatus(c.status)]}</span><span class="case-name" title="${esc(c.name)}">${esc(c.name)}</span><span class="case-meta">${esc(statusText[getStatus(c.status)])}</span><span class="case-meta">${ms(c.duration)}</span></div>`;
+  const statusBadge = s => `<span class="status-badge status-${s}"><i>${statusIcon[s]}</i>${statusText[s]}</span>`;
+  const caseRow = c => { const s=getStatus(c.status); return `<div class="case-row status-${s}">${statusBadge(s)}<span class="case-name" title="${esc(c.name)}">${esc(c.name)}</span><span class="case-meta">${ms(c.duration)}</span></div>`; };
   function groupBy(items, keyFn){const m=new Map();items.forEach(x=>{const k=keyFn(x)||'未分类';if(!m.has(k))m.set(k,[]);m.get(k).push(x)});return m;}
   function renderSummary(){
     const total=Number(stats.total ?? cases.length), passed=Number(stats.passed||0), failed=Number(stats.failed||0), broken=Number(stats.broken||0), skipped=Number(stats.skipped||0), rate=Number(stats.rate ?? (total?(passed/total*100):0));
@@ -21,7 +22,7 @@
     if($('buildVersion')) $('buildVersion').textContent=`goreport v${D.version||'dev'} · ${D.buildDate||''}`;
     if($('buildMeta')) { $('buildMeta').textContent='纯 Go 生成 · 静态 HTML · 无 Java 依赖'; $('buildMeta').title=D.gitCommit?`Git commit: ${D.gitCommit}`:'当前构建无 Git commit 信息'; }
     if($('donut'))$('donut').style.background=`conic-gradient(var(--green) 0 ${Math.max(0,Math.min(100,rate))}%, #e9edf1 ${Math.max(0,Math.min(100,rate))}% 100%)`;
-    set('legend',[['passed',passed],['failed',failed],['broken',broken],['skipped',skipped]].map(([s,n])=>`<span style="--c:var(--${s==='passed'?'green':s==='failed'?'red':s==='broken'?'orange':'gray'})">${statusText[s]} ${n}</span>`).join(''));
+    set('legend',[['passed',passed],['failed',failed],['broken',broken],['skipped',skipped]].map(([s,n])=>`<span class="status-count">${statusBadge(s)}<b>${n}</b></span>`).join(''));
     set('recentCases',cases.slice().sort((a,b)=>(b.stop||0)-(a.stop||0)).slice(0,8).map(caseRow).join('')||'<div class="empty-state">暂无测试用例</div>');
     set('statusBars',barHTML([['通过',passed,'green'],['失败',failed,'red'],['异常',broken,'orange'],['跳过',skipped,'gray']],total));
     set('graphBars',barHTML([['通过',passed,'green'],['失败',failed,'red'],['异常',broken,'orange'],['跳过',skipped,'gray']],total));
@@ -30,26 +31,26 @@
   function renderTree(target, items, keyFn){
     const groups=groupBy(items,keyFn); let html='';
     for(const [name,list] of groups){const counts=['passed','failed','broken','skipped'].map(s=>[s,list.filter(c=>getStatus(c.status)===s).length]).filter(x=>x[1]);
-      html+=`<div class="tree-group"><div class="tree-group-head"><span class="tree-caret">▾</span><span class="tree-group-name">${esc(name)}</span><span class="tree-counts">${counts.map(([s,n])=>`<span class="count-pill ${s}">${n}</span>`).join('')}<span class="count-pill">${list.length}</span></span></div><div class="tree-children">${list.map((c,i)=>renderCase(c,i)).join('')}</div></div>`;
+      html+=`<div class="tree-group"><div class="tree-group-head"><span class="tree-caret">▾</span><span class="tree-group-name">${esc(name)}</span><span class="tree-counts">${counts.map(([s,n])=>`<span class="count-pill ${s}" title="${statusText[s]}">${statusIcon[s]} ${n}</span>`).join('')}<span class="count-pill">${list.length}</span></span></div><div class="tree-children">${list.map((c,i)=>renderCase(c,i)).join('')}</div></div>`;
     }
     set(target,html||'<div class="empty-state">没有匹配的测试用例</div>');
   }
   function renderAttachment(a){
     const name=esc(a.name||a.source||'附件'), type=String(a.type||'').toLowerCase(), src=esc(a.source||'#');
     if(type.startsWith('image/')) return `<div class="attachment-card image-attachment"><div class="attachment-name">▧ ${name}</div><a href="${src}" target="_blank" rel="noopener"><img loading="lazy" src="${src}" alt="${name}"></a></div>`;
-    if(type==='text/html' || type==='application/xhtml+xml') return `<details class="inline-attachment html-attachment"><summary>▣ ${name} <span>HTML 页面预览</span></summary><div class="attachment-actions"><a href="${src}" target="_blank" rel="noopener">新窗口打开</a></div>${a.content?`<iframe sandbox="allow-scripts" loading="lazy" srcdoc="${esc(a.content)}"></iframe>`:`<p class="muted">HTML 附件过大或无法内嵌，请新窗口打开。</p>`}</details>`;
+    if(type==='text/html' || type==='application/xhtml+xml') return `<details class="inline-attachment html-attachment"><summary>▣ ${name} <span>HTML 页面预览</span></summary><div class="attachment-actions"><a href="${src}" target="_blank" rel="noopener">新窗口打开</a></div>${a.content?`<iframe sandbox="allow-scripts" loading="lazy" srcdoc="${esc(a.content)}"></iframe>`:`<p class="muted">HTML 文件未内嵌，请新窗口打开。</p>`}</details>`;
     if(type.startsWith('text/') || type==='application/json' || type==='application/xml' || type==='application/javascript') {
       const isLog=/console|stdout|stderr|log/i.test(String(a.name||''));
-      return `<details class="inline-attachment text-attachment ${isLog?'console-attachment':''}"><summary>${isLog?'▤ Console Log':'▤ '+name}<span>${a.size?`${(a.size/1024).toFixed(1)} KB`:''} · 点击展开</span></summary><div class="attachment-actions"><button type="button" data-copy-text="${esc(a.content||'')}">复制内容</button><a href="${src}" target="_blank" rel="noopener">原文件</a></div><pre>${a.content?esc(a.content):'内容未嵌入（文件超过 2 MB），请打开原文件。'}</pre></details>`;
+      return `<details class="inline-attachment text-attachment ${isLog?'console-attachment':''}"><summary>${isLog?'▤ Console Log':'▤ '+name}<span>${a.size?`${(a.size/1024).toFixed(1)} KB`:''} · 点击展开</span></summary><div class="attachment-actions">${a.content?`<button type="button" data-copy-text="${esc(a.content)}">复制内容</button>`:''}<a href="${src}" target="_blank" rel="noopener">原文件</a></div>${a.content?`<pre>${esc(a.content)}</pre>`:`<p class="muted">文件未内嵌，请打开原文件。</p>`}</details>`;
     }
     return `<a class="attachment-link" href="${src}" target="_blank" rel="noopener">↗ ${name} ${a.size?`(${(a.size/1024).toFixed(1)} KB)`:''}</a>`;
   }
   function renderSteps(items){
-    return (items||[]).map(st=>`<li><b class="status-${getStatus(st.status)}">${esc(st.name)}</b> <span class="muted">${esc(statusText[getStatus(st.status)])} · ${ms(st.duration)}</span>${st.error?`<div class="error-box">${esc(st.error)}</div>`:''}${st.attachments?.length?`<div class="attachment-list">${st.attachments.map(renderAttachment).join('')}</div>`:''}${st.steps?.length?`<ol class="step-list">${renderSteps(st.steps)}</ol>`:''}</li>`).join('');
+    return (items||[]).map(st=>{const s=getStatus(st.status);return `<li><b class="step-name">${esc(st.name)}</b> ${statusBadge(s)} <span class="muted step-duration">${ms(st.duration)}</span>${st.error?`<div class="error-box">${esc(st.error)}</div>`:''}${st.attachments?.length?`<div class="attachment-list">${st.attachments.map(renderAttachment).join('')}</div>`:''}${st.steps?.length?`<ol class="step-list">${renderSteps(st.steps)}</ol>`:''}</li>`}).join('');
   }
   function renderCase(c,i){const s=getStatus(c.status), steps=renderSteps(c.steps), attachments=(c.attachments||[]).map(renderAttachment).join('');
     const error=c.error||c.trace;
-    return `<div class="tree-case status-${s}"><div class="tree-case-head"><span class="status-icon">${statusIcon[s]}</span><span class="tree-case-order">#${i+1}</span><span class="tree-case-name" title="${esc(c.fullName||c.name)}">${esc(c.name||'未命名用例')}</span><span class="tree-case-duration">${ms(c.duration)}</span><span class="tree-caret">⌄</span></div><div class="tree-case-detail"><div class="detail-grid"><span class="detail-label">完整名称</span><span class="detail-value">${esc(c.fullName||c.name)}</span><span class="detail-label">状态</span><span class="detail-value">${esc(statusText[s])}</span><span class="detail-label">所属套件</span><span class="detail-value">${esc(c.suite||'未分类')}</span><span class="detail-label">主机 / 设备</span><span class="detail-value">${esc(c.host||'—')}</span><span class="detail-label">执行耗时</span><span class="detail-value">${ms(c.duration)}</span></div>${steps?`<h4>执行步骤</h4><ol class="step-list">${steps}</ol>`:''}${error?`<div class="error-box"><b>错误信息</b><pre>${esc([c.error,c.trace].filter(Boolean).join('\n\n'))}</pre></div>`:''}${attachments?`<h4>测试附件</h4><div class="attachment-list attachment-stack">${attachments}</div>`:''}</div></div>`;
+    return `<div class="tree-case status-${s}"><div class="tree-case-head">${statusBadge(s)}<span class="tree-case-order">#${i+1}</span><span class="tree-case-name" title="${esc(c.fullName||c.name)}">${esc(c.name||'未命名用例')}</span><span class="tree-case-duration">${ms(c.duration)}</span><span class="tree-caret">⌄</span></div><div class="tree-case-detail"><div class="detail-grid"><span class="detail-label">完整名称</span><span class="detail-value">${esc(c.fullName||c.name)}</span><span class="detail-label">状态</span><span class="detail-value">${statusBadge(s)}</span><span class="detail-label">所属套件</span><span class="detail-value">${esc(c.suite||'未分类')}</span><span class="detail-label">主机 / 设备</span><span class="detail-value">${esc(c.host||'—')}</span><span class="detail-label">执行耗时</span><span class="detail-value">${ms(c.duration)}</span></div>${steps?`<h4>执行步骤</h4><ol class="step-list">${steps}</ol>`:''}${error?`<div class="error-box"><b>错误信息</b><pre>${esc([c.error,c.trace].filter(Boolean).join('\n\n'))}</pre></div>`:''}${attachments?`<h4>测试附件</h4><div class="attachment-list attachment-stack">${attachments}</div>`:''}</div></div>`;
   }
   function renderWidgets(){
     const suites=groupBy(cases,c=>c.parentSuite||c.suite||'未分类');
@@ -63,7 +64,7 @@
     renderTree('packageTree',cases,c=>c.package||((c.labels||[]).find(x=>x.name==='package')||{}).value||'未标注 package');
     const longest=cases.slice().sort((a,b)=>(b.duration||0)-(a.duration||0)).slice(0,7),max=Math.max(1,...longest.map(c=>c.duration||0));set('durationBars',longest.map(c=>`<div class="duration-row"><span title="${esc(c.name)}">${esc(c.name)}</span><div class="duration-track"><i style="width:${100*(c.duration||0)/max}%"></i></div><b>${ms(c.duration)}</b></div>`).join('')||'<div class="empty-state">暂无数据</div>');
     set('timelineChart',cases.map(c=>`<div class="timeline-column" style="--c:var(--${c.status==='passed'?'green':c.status==='failed'?'red':c.status==='broken'?'orange':'gray'});height:${Math.max(5,100*(c.duration||0)/Math.max(1,...cases.map(x=>x.duration||0)))}%" data-name="${esc(c.name)}"></div>`).join(''));
-    set('timelineList',cases.slice().sort((a,b)=>(a.start||0)-(b.start||0)).map(c=>`<div class="timeline-item status-${getStatus(c.status)}"><span class="muted">${c.start?new Date(c.start).toLocaleTimeString():'—'}</span><i class="timeline-dot"></i><span>${esc(c.name)}</span><b>${ms(c.duration)}</b></div>`).join('')||'<div class="empty-state">暂无时间线数据</div>');
+    set('timelineList',cases.slice().sort((a,b)=>(a.start||0)-(b.start||0)).map(c=>{const s=getStatus(c.status);return `<div class="timeline-item status-${s}"><span class="muted">${c.start?new Date(c.start).toLocaleTimeString():'—'}</span><i class="timeline-dot"></i><span class="timeline-name">${esc(c.name)} ${statusBadge(s)}</span><b>${ms(c.duration)}</b></div>`}).join('')||'<div class="empty-state">暂无时间线数据</div>');
   }
   function kvHTML(obj){const e=Object.entries(obj||{});return e.map(([k,v])=>`<div class="kv-row"><span class="kv-key">${esc(k)}</span><span class="kv-value">${esc(v)}</span></div>`).join('')||'<div class="empty-state">暂无数据</div>'}
   function applyFilters(){const q=($('caseSearch')?.value||'').toLowerCase(),s=$('caseStatus')?.value||'all';const filtered=cases.filter(c=>(s==='all'||c.status===s)&&[c.name,c.fullName,c.suite,c.host,c.error].join(' ').toLowerCase().includes(q));renderTree('suiteTree',filtered,c=>c.parentSuite||c.suite||'未分类');}

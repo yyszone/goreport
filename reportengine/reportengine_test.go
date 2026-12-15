@@ -41,12 +41,29 @@ func TestGenerateCopiesAndEmbedsAttachments(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got Report
-	data, err := os.ReadFile(filepath.Join(report, "report.json"))
-	if err != nil {
+	html := string(mustRead(t, filepath.Join(report, "index.html")))
+	const marker = "window.REPORT_DATA="
+	start := strings.Index(html, marker)
+	if start < 0 {
+		t.Fatal("embedded report data missing")
+	}
+	start += len(marker)
+	end := strings.Index(html[start:], ";</script>")
+	if end < 0 {
+		t.Fatal("embedded report data is not closed")
+	}
+	if err := json.Unmarshal([]byte(html[start:start+end]), &got); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &got); err != nil {
+	var summary map[string]any
+	if err := json.Unmarshal(mustRead(t, filepath.Join(report, "report.json")), &summary); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := summary["cases"]; ok {
+		t.Fatal("report.json should contain only compact navigation metadata")
+	}
+	if _, ok := summary["stats"]; !ok {
+		t.Fatal("compact report summary is missing stats")
 	}
 	if len(got.Cases) != 1 || len(got.Cases[0].Attachments) != 3 {
 		t.Fatalf("unexpected attachments: %#v", got.Cases)
@@ -60,8 +77,12 @@ func TestGenerateCopiesAndEmbedsAttachments(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(report, got.Cases[0].Attachments[2].Source)); err != nil {
 		t.Fatalf("image attachment not copied: %v", err)
 	}
-	if !strings.Contains(string(mustRead(t, filepath.Join(report, "index.html"))), "build-version") {
+	if !strings.Contains(html, "build-version") {
 		t.Fatal("version footer missing")
+	}
+	css := string(mustRead(t, filepath.Join(report, "app.css")))
+	if strings.Contains(css, "/* Attachments") {
+		t.Fatal("CSS comments were not removed")
 	}
 }
 
@@ -72,4 +93,72 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestLargeTextAttachmentIsNotEmbedded(t *testing.T) {
+	root := t.TempDir()
+	results, report := filepath.Join(root, "results"), filepath.Join(root, "report")
+	if err := os.MkdirAll(results, 0755); err != nil {
+		t.Fatal(err)
+	}
+	large := strings.Repeat("x", maxInlineTextBytes+1)
+	if err := os.WriteFile(filepath.Join(results, "large.log"), []byte(large), 0644); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{
+		"uuid": "large-case", "name": "large attachment", "status": "passed",
+		"attachments": []any{map[string]string{"name": "large log", "source": "large.log", "type": "text/plain"}},
+	}
+	b, _ := json.Marshal(payload)
+	if err := os.WriteFile(filepath.Join(results, "large-result.json"), b, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(results, report); err != nil {
+		t.Fatal(err)
+	}
+	var got Report
+	html := string(mustRead(t, filepath.Join(report, "index.html")))
+	start := strings.Index(html, "window.REPORT_DATA=") + len("window.REPORT_DATA=")
+	end := strings.Index(html[start:], ";</script>")
+	if err := json.Unmarshal([]byte(html[start:start+end]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Cases) != 1 || got.Cases[0].Attachments[0].Content != "" {
+		t.Fatal("large text attachment should not be embedded in HTML")
+	}
+	if _, err := os.Stat(filepath.Join(report, got.Cases[0].Attachments[0].Source)); err != nil {
+		t.Fatalf("large attachment file should remain available: %v", err)
+	}
+}
+
+func TestMinifyCSSPreservesStringsAndSelectorSpacing(t *testing.T) {
+	input := []byte(`/* comment */ .item > .value, body.dark { content: "a  b"; color: red; }`)
+	got := string(minifyCSS(input))
+	for _, want := range []string{`.item > .value`, `body.dark`, `content: "a  b"`, `color: red`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("minified CSS lost %q: %s", want, got)
+		}
+	}
+	if strings.Contains(got, "comment") {
+		t.Fatal("CSS comment was not removed")
+	}
+}
+
+func TestStatusBadgesCoverAllResultStates(t *testing.T) {
+	js, err := assets.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := assets.ReadFile("web/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"passed", "failed", "broken", "skipped", "unknown"} {
+		if !strings.Contains(string(js), "status-"+status) && !strings.Contains(string(js), "'"+status+"'") {
+			t.Fatalf("JS status badge missing: %s", status)
+		}
+		if status != "unknown" && !strings.Contains(string(css), ".status-badge.status-"+status) {
+			t.Fatalf("CSS status style missing: %s", status)
+		}
+	}
 }
