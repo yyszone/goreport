@@ -47,3 +47,76 @@ body.dark .count-pill.failed{background:#492b30;color:#f0a2a6}
 body.dark .count-pill.broken{background:#493923;color:#f0c17c}
 body.dark .count-pill.skipped,body.dark .count-pill.unknown{background:#303a44;color:#aebbc7}
 @media(max-width:760px){.case-row{grid-template-columns:auto minmax(0,1fr) 58px;gap:7px}.case-row .case-meta:last-child{display:block}.case-row .case-meta{font-size:10px}.tree-case-head{gap:7px}.tree-case-head>.status-badge{min-width:44px;padding:2px 4px}}
+
+
+/* Responsive overflow protection: long environment values, paths and logs */
+html,body{width:100%;max-width:100%;overflow-x:hidden}
+.shell,.main,.page,.panel,.widget,.dashboard-grid,.dashboard-col,.two-col,
+.category-grid,.table-panel,.suite-panel,.timeline-panel{min-width:0;max-width:100%}
+.main{width:calc(100% - var(--sidebar));min-width:0}
+.dashboard-grid{grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr)}
+.widget-row{min-width:0;align-items:flex-start}
+.widget-row>*{min-width:0}
+.widget-row .row-name{flex:0 1 35%;min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:break-word}
+.widget-row .row-value{flex:1 1 55%;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;word-break:break-word;text-align:left}
+.widget-row .mini-bar{flex:0 1 35%;min-width:35px}
+.kv-row{min-width:0;grid-template-columns:minmax(0,.7fr) minmax(0,1.3fr)}
+.kv-row>*{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.detail-grid{min-width:0;grid-template-columns:minmax(0,110px) minmax(0,1fr)}
+.detail-grid>*{min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.case-row,.tree-case-head,.tree-group-head,.timeline-item,.bar-row,.duration-row{min-width:0}
+.case-name,.tree-case-name,.tree-group-name,.timeline-name,
+.timeline-item>*{min-width:0;overflow-wrap:anywhere}
+.error-box,.error-box pre,.inline-attachment pre,.attachment-card,
+.inline-attachment,.category-card p{max-width:100%;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+img,iframe,pre,table{max-width:100%}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+@media(max-width:1050px){
+  .main{width:calc(100% - var(--sidebar));padding-left:20px;padding-right:20px}
+  .dashboard-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}
+@media(max-width:760px){
+  .main{width:100%;margin-left:0;padding:0 12px 20px}
+  .topbar{min-width:0;gap:9px}
+  .topbar>div:nth-child(2){min-width:0;overflow:hidden}
+  .topbar h1{overflow-wrap:anywhere}
+  .top-actions{gap:7px;flex-shrink:0}
+  .live-dot{font-size:10px;white-space:nowrap}
+  .widget{padding:13px}
+  .widget-row{gap:8px}
+  .widget-row .row-name{flex:0 0 31%;max-width:31%;font-size:11px}
+  .widget-row .row-value{flex:1 1 0;font-size:11px;text-align:left}
+  .widget-row .mini-bar{flex:1 1 30%;width:auto;min-width:25px}
+  .summary-layout{gap:8px}
+  .summary-stats{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:12px}
+  .summary-stats div{padding-left:10px}
+  .summary-stats div:nth-child(odd){padding-left:0}
+  .summary-stats div:nth-child(2){border-right:0}
+  .detail-grid{grid-template-columns:minmax(68px, .38fr) minmax(0,1fr);gap:6px 9px}
+  .kv-row{grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:8px}
+  .tree-case-head{flex-wrap:wrap}
+  .tree-case-name{overflow-wrap:anywhere;white-space:normal}
+  .tree-case-duration{flex-shrink:0}
+  .tree-case-order{width:auto;flex-shrink:0}
+  .tree-case-detail{padding:12px 10px}
+  .timeline-item{grid-template-columns:68px 9px minmax(0,1fr) 48px;gap:6px}
+  .timeline-name{overflow-wrap:anywhere}
+  .table-toolbar{min-width:0;padding:10px}
+  .search{min-width:0;width:100%}
+  .case-row{grid-template-columns:22px minmax(0,1fr) 52px;gap:6px;padding:9px 8px}
+  .case-row .case-name{white-space:normal;overflow-wrap:anywhere}
+  .category-grid{grid-template-columns:minmax(0,1fr)}
+  .two-col{grid-template-columns:minmax(0,1fr)}
+  .panel-head,.section-head{min-width:0;gap:8px;flex-wrap:wrap}
+  footer{overflow-wrap:anywhere}
+}
+@media(max-width:380px){
+  .main{padding-left:9px;padding-right:9px}
+  .widget{padding:11px}
+  .widget-row .row-name{flex-basis:29%;max-width:29%}
+  .timeline-item{grid-template-columns:58px 8px minmax(0,1fr) 42px;gap:5px;font-size:10px}
+  .summary-total strong{font-size:29px}
+  .donut-wrap{width:88px;height:88px}
+  .donut{width:84px;height:84px}
+  .donut>div{width:66px;height:66px}
+}
