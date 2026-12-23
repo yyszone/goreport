@@ -52,6 +52,27 @@
     const error=c.error||c.trace;
     return `<div class="tree-case status-${s}"><div class="tree-case-head">${statusBadge(s)}<span class="tree-case-order">#${i+1}</span><span class="tree-case-name" title="${esc(c.fullName||c.name)}">${esc(c.name||'未命名用例')}</span><span class="tree-case-duration">${ms(c.duration)}</span><span class="tree-caret">⌄</span></div><div class="tree-case-detail"><div class="detail-grid"><span class="detail-label">完整名称</span><span class="detail-value">${esc(c.fullName||c.name)}</span><span class="detail-label">状态</span><span class="detail-value">${statusBadge(s)}</span><span class="detail-label">所属套件</span><span class="detail-value">${esc(c.suite||'未分类')}</span><span class="detail-label">主机 / 设备</span><span class="detail-value">${esc(c.host||'—')}</span><span class="detail-label">执行耗时</span><span class="detail-value">${ms(c.duration)}</span></div>${steps?`<h4>执行步骤</h4><ol class="step-list">${steps}</ol>`:''}${error?`<div class="error-box"><b>错误信息</b><pre>${esc([c.error,c.trace].filter(Boolean).join('\n\n'))}</pre></div>`:''}${attachments?`<h4>测试附件</h4><div class="attachment-list attachment-stack">${attachments}</div>`:''}</div></div>`;
   }
+
+  function renderAdvanced(){
+    const history=Array.isArray(D.history)?D.history:[];
+    const current=history[history.length-1], previous=history[history.length-2];
+    const pct=n=>`${(Number(n)||0).toFixed(1)}%`;
+    const delta=(a,b)=>{const v=(Number(a)||0)-(Number(b)||0);return `${v>0?'+':''}${v.toFixed(1)} 个百分点`};
+    const summary=(D.summary||[]).map(x=>`<li>${esc(x)}</li>`).join('');
+    set('autoSummary',summary?`<ul class="summary-bullets">${summary}</ul>`:'<div class="empty-state">暂无总结</div>');
+    if(history.length){
+      const rows=history.slice(-8).map((r,i)=>{const st=r.stats||{};return `<div class="trend-row"><span>${new Date(r.generatedAt).toLocaleString()}</span><span>${Number(st.total)||0} 用例</span><b>${pct(st.rate)}</b><span class="trend-counts">✓ ${st.passed||0}　× ${(st.failed||0)+(st.broken||0)}</span></div>`}).reverse();
+      set('trendPreview',rows.join(''));
+      let compare='<div class="muted">当前仅有一次报告记录，后续使用相同输出目录重新生成报告即可形成历史对比。</div>';
+      if(previous&&current){const a=previous.stats||{},b=current.stats||{};compare=`<div class="compare-head"><span>指标</span><b>上次</b><b>本次</b><b>变化</b></div>${[['总用例','total'],['通过','passed'],['失败','failed'],['异常','broken'],['跳过','skipped']].map(([n,k])=>`<div class="compare-row"><span>${n}</span><b>${a[k]||0}</b><b>${b[k]||0}</b><span>${(Number(b[k])||0)-(Number(a[k])||0)>0?'+':''}${(Number(b[k])||0)-(Number(a[k])||0)}</span></div>`).join('')}<div class="compare-row"><span>通过率</span><b>${pct(a.rate)}</b><b>${pct(b.rate)}</b><strong>${delta(b.rate,a.rate)}</strong></div>`}
+      set('historyCompare',compare);
+    }else{set('trendPreview','<div class="empty-state">暂无历史数据</div>');set('historyCompare','<div class="empty-state">暂无历史数据</div>')}
+    const flaky=Array.isArray(D.flaky)?D.flaky:[];
+    set('flakyList',flaky.length?flaky.map(x=>`<div class="flaky-row"><div><b>${esc(x.name||x.key)}</b><small>${esc(x.key)}</small></div><span>${x.runs} 次执行</span><span>通过 ${x.passed} / 失败 ${x.failed}</span><strong>${pct(x.stability)} 稳定性</strong></div>`).join(''):'<div class="empty-state">暂无疑似偶发失败用例。至少积累 3 次历史执行且出现过成功与失败切换后才会显示。</div>');
+    const devices=Array.isArray(D.devices)?D.devices:[];
+    set('deviceList',devices.length?devices.map(d=>{const connected=d.adbConnected===true?'已连接':d.adbConnected===false?'未连接':'未知';const battery=d.batteryPercent==null?'—':`${d.batteryPercent}%`;const temp=d.temperatureC==null?'—':`${d.temperatureC}℃`;const rate=d.tests?`${(100*d.passed/d.tests).toFixed(1)}%`:'—';return `<article class="panel device-card"><div class="device-head"><b>${esc(d.name||d.model||d.ip||d.id||'Android 设备')}</b><span class="device-state ${d.adbConnected===false?'bad':''}">${connected}</span></div><div class="device-model">${esc([d.model,d.androidVersion,d.ip].filter(Boolean).join(' · ')||'未提供设备型号信息')}</div><div class="device-metrics"><span>电量<strong>${battery}</strong></span><span>温度<strong>${temp}</strong></span><span>用例<strong>${d.tests||0}</strong></span><span>通过率<strong>${rate}</strong></span><span>离线次数<strong>${d.offlineCount||0}</strong></span></div>${d.updatedAt?`<small class="muted">更新：${esc(d.updatedAt)}</small>`:''}</article>`}).join(''):'<div class="panel empty-state">暂无设备健康数据。请在 allure-results 目录添加 goreport-devices.json，或为用例添加 device / deviceIp / deviceModel 标签。</div>');
+  }
+
   function renderWidgets(){
     const suites=groupBy(cases,c=>c.parentSuite||c.suite||'未分类');
     set('suiteCount',`${suites.size} 项`); set('suitePreview',[...suites].slice(0,5).map(([n,a])=>`<div class="widget-row"><span class="row-name">${esc(n)}</span><span class="mini-bar"><i style="width:${a.length?100*a.filter(c=>c.status==='passed').length/a.length:0}%"></i></span><span class="row-value">${a.length}</span></div>`).join('')||'<div class="empty-state">暂无套件</div>');
@@ -108,6 +129,6 @@
   $('quickSearch')?.addEventListener('input',()=>{const q=$('quickSearch').value.toLowerCase();set('recentCases',cases.filter(c=>[c.name,c.host,c.error].join(' ').toLowerCase().includes(q)).slice(0,20).map(caseRow).join('')||'<div class="empty-state">没有匹配结果</div>')});
   $('quickStatus')?.addEventListener('change',()=>{const s=$('quickStatus').value;set('recentCases',cases.filter(c=>s==='all'||c.status===s).slice(0,20).map(caseRow).join('')||'<div class="empty-state">没有匹配结果</div>')});
   $('expandAll')?.addEventListener('click',()=>document.querySelectorAll('.tree-group').forEach(x=>x.classList.remove('collapsed')));$('collapseAll')?.addEventListener('click',()=>document.querySelectorAll('.tree-group').forEach(x=>x.classList.add('collapsed')));
-  $('themeBtn')?.addEventListener('click',()=>document.body.classList.toggle('dark'));$('menuBtn')?.addEventListener('click',()=>$('sidebar')?.classList.toggle('open'));$('printBtn')?.addEventListener('click',()=>window.print());
-  const initial=(location.hash||'#overview').slice(1);renderSummary();renderWidgets();renderTree('suiteTree',cases,c=>c.parentSuite||c.suite||'未分类');if(document.getElementById(initial))showPage(initial);
+  $('themeBtn')?.addEventListener('click',()=>document.body.classList.toggle('dark'));$('menuBtn')?.addEventListener('click',()=>{const side=$('sidebar');side?.classList.toggle('open');$('menuBtn')?.setAttribute('aria-expanded',String(!!side?.classList.contains('open')))});document.addEventListener('keydown',e=>{if(e.key==='Escape')$('sidebar')?.classList.remove('open')});document.addEventListener('click',e=>{const side=$('sidebar'),menu=$('menuBtn');if(side?.classList.contains('open')&&!side.contains(e.target)&&!menu?.contains(e.target)){side.classList.remove('open');menu?.setAttribute('aria-expanded','false')}});$('printBtn')?.addEventListener('click',()=>window.print());
+  const initial=(location.hash||'#overview').slice(1);renderSummary();renderAdvanced();renderWidgets();renderTree('suiteTree',cases,c=>c.parentSuite||c.suite||'未分类');if(document.getElementById(initial))showPage(initial);
 })();

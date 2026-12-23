@@ -162,3 +162,69 @@ func TestStatusBadgesCoverAllResultStates(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryFlakyDevicesAndSummary(t *testing.T) {
+	root := t.TempDir()
+	results := filepath.Join(root, "results")
+	report := filepath.Join(root, "report")
+	if err := os.MkdirAll(results, 0755); err != nil {
+		t.Fatal(err)
+	}
+	statuses := []string{"passed", "failed", "passed"}
+	for i, status := range statuses {
+		payload := map[string]any{
+			"uuid": "case-1", "name": "login", "fullName": "auth.login", "status": status,
+			"start": int64(1000 + i*10000), "stop": int64(1800 + i*10000),
+			"labels": []map[string]string{{"name": "deviceIp", "value": "192.168.1.20"}, {"name": "deviceModel", "value": "Redmi 8"}},
+		}
+		b, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(results, "case-1-result.json"), b, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Generate(results, report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deviceData := `{"devices":[{"id":"phone-1","name":"Test Phone","ip":"192.168.1.20","model":"Redmi 8","androidVersion":"11","batteryPercent":76,"temperatureC":33.5,"adbConnected":true,"offlineCount":1}]}`
+	if err := os.WriteFile(filepath.Join(results, "goreport-devices.json"), []byte(deviceData), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(results, report); err != nil {
+		t.Fatal(err)
+	}
+	var got Report
+	html := string(mustRead(t, filepath.Join(report, "index.html")))
+	start := strings.Index(html, "window.REPORT_DATA=") + len("window.REPORT_DATA=")
+	end := strings.Index(html[start:], ";</script>")
+	if start < len("window.REPORT_DATA=") || end < 0 {
+		t.Fatal("embedded report data missing")
+	}
+	if err := json.Unmarshal([]byte(html[start:start+end]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.History) != 3 {
+		t.Fatalf("expected 3 history summaries, got %d", len(got.History))
+	}
+	if len(got.History[0].Cases) != 0 {
+		t.Fatal("case history must not be duplicated into index.html")
+	}
+	if len(got.Flaky) != 1 || got.Flaky[0].Key != "auth.login" {
+		t.Fatalf("unexpected flaky analysis: %#v", got.Flaky)
+	}
+	if len(got.Devices) != 1 || got.Devices[0].BatteryPercent == nil || *got.Devices[0].BatteryPercent != 76 {
+		t.Fatalf("unexpected device health: %#v", got.Devices)
+	}
+	if len(got.Summary) == 0 {
+		t.Fatal("automatic summary is missing")
+	}
+	var history []HistoryRun
+	if err := json.Unmarshal(mustRead(t, filepath.Join(report, "history.json")), &history); err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 3 || len(history[0].Cases) != 1 {
+		t.Fatal("compact external history should retain case metadata for flaky analysis")
+	}
+}

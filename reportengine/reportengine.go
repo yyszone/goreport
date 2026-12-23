@@ -2,7 +2,9 @@
 package reportengine
 
 import (
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -55,24 +57,28 @@ type Step struct {
 	Attachments   []Attachment   `json:"attachments,omitempty"`
 }
 type Case struct {
-	ID          string       `json:"id,omitempty"`
-	Name        string       `json:"name"`
-	FullName    string       `json:"fullName,omitempty"`
-	Status      string       `json:"status"`
-	Stage       string       `json:"stage,omitempty"`
-	Start       int64        `json:"start,omitempty"`
-	Stop        int64        `json:"stop,omitempty"`
-	Duration    int64        `json:"duration,omitempty"`
-	Suite       string       `json:"suite,omitempty"`
-	ParentSuite string       `json:"parentSuite,omitempty"`
-	Package     string       `json:"package,omitempty"`
-	Feature     string       `json:"feature,omitempty"`
-	Host        string       `json:"host,omitempty"`
-	Error       string       `json:"error,omitempty"`
-	Trace       string       `json:"trace,omitempty"`
-	Labels      []Label      `json:"labels,omitempty"`
-	Steps       []Step       `json:"steps,omitempty"`
-	Attachments []Attachment `json:"attachments,omitempty"`
+	ID             string       `json:"id,omitempty"`
+	Name           string       `json:"name"`
+	FullName       string       `json:"fullName,omitempty"`
+	Status         string       `json:"status"`
+	Stage          string       `json:"stage,omitempty"`
+	Start          int64        `json:"start,omitempty"`
+	Stop           int64        `json:"stop,omitempty"`
+	Duration       int64        `json:"duration,omitempty"`
+	Suite          string       `json:"suite,omitempty"`
+	ParentSuite    string       `json:"parentSuite,omitempty"`
+	Package        string       `json:"package,omitempty"`
+	Feature        string       `json:"feature,omitempty"`
+	Host           string       `json:"host,omitempty"`
+	Device         string       `json:"device,omitempty"`
+	DeviceIP       string       `json:"deviceIp,omitempty"`
+	DeviceModel    string       `json:"deviceModel,omitempty"`
+	AndroidVersion string       `json:"androidVersion,omitempty"`
+	Error          string       `json:"error,omitempty"`
+	Trace          string       `json:"trace,omitempty"`
+	Labels         []Label      `json:"labels,omitempty"`
+	Steps          []Step       `json:"steps,omitempty"`
+	Attachments    []Attachment `json:"attachments,omitempty"`
 }
 type Stats struct {
 	Total   int     `json:"total"`
@@ -82,6 +88,45 @@ type Stats struct {
 	Skipped int     `json:"skipped,omitempty"`
 	Unknown int     `json:"unknown,omitempty"`
 	Rate    float64 `json:"rate,omitempty"`
+}
+type HistoryCase struct {
+	Key      string `json:"key"`
+	Name     string `json:"name"`
+	Status   string `json:"status"`
+	Duration int64  `json:"duration,omitempty"`
+	Device   string `json:"device,omitempty"`
+}
+type HistoryRun struct {
+	Fingerprint string        `json:"fingerprint"`
+	GeneratedAt time.Time     `json:"generatedAt"`
+	Start       int64         `json:"start,omitempty"`
+	Stop        int64         `json:"stop,omitempty"`
+	Duration    int64         `json:"duration,omitempty"`
+	Stats       Stats         `json:"stats"`
+	Cases       []HistoryCase `json:"cases,omitempty"`
+}
+type FlakyCase struct {
+	Key       string  `json:"key"`
+	Name      string  `json:"name"`
+	Runs      int     `json:"runs"`
+	Passed    int     `json:"passed"`
+	Failed    int     `json:"failed"`
+	Stability float64 `json:"stability"`
+}
+type DeviceHealth struct {
+	ID             string   `json:"id,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	IP             string   `json:"ip,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	AndroidVersion string   `json:"androidVersion,omitempty"`
+	BatteryPercent *int     `json:"batteryPercent,omitempty"`
+	TemperatureC   *float64 `json:"temperatureC,omitempty"`
+	ADBConnected   *bool    `json:"adbConnected,omitempty"`
+	OfflineCount   int      `json:"offlineCount,omitempty"`
+	Tests          int      `json:"tests,omitempty"`
+	Passed         int      `json:"passed,omitempty"`
+	Failed         int      `json:"failed,omitempty"`
+	UpdatedAt      string   `json:"updatedAt,omitempty"`
 }
 type Report struct {
 	Title       string            `json:"title"`
@@ -97,6 +142,10 @@ type Report struct {
 	Environment map[string]string `json:"environment,omitempty"`
 	Executor    map[string]any    `json:"executor,omitempty"`
 	Categories  []map[string]any  `json:"categories,omitempty"`
+	History     []HistoryRun      `json:"history,omitempty"`
+	Flaky       []FlakyCase       `json:"flaky,omitempty"`
+	Devices     []DeviceHealth    `json:"devices,omitempty"`
+	Summary     []string          `json:"summary,omitempty"`
 }
 
 type allureResult struct {
@@ -113,8 +162,16 @@ type allureResult struct {
 	Attachments   []Attachment   `json:"attachments"`
 }
 
-// Generate reads Allure result files and writes index.html, app.css, app.js and copied attachments.
+// Generate reads Allure result files and stores history beside the generated report.
 func Generate(resultsDir, reportDir string) error {
+	return GenerateWithHistory(resultsDir, reportDir, reportDir)
+}
+
+// GenerateWithHistory allows history to survive clean/recreated report output directories.
+func GenerateWithHistory(resultsDir, reportDir, historyDir string) error {
+	if strings.TrimSpace(historyDir) == "" {
+		historyDir = reportDir
+	}
 	entries, err := os.ReadDir(resultsDir)
 	if err != nil {
 		return fmt.Errorf("read allure results: %w", err)
@@ -157,6 +214,14 @@ func Generate(resultsDir, reportDir string) error {
 				}
 			case "feature":
 				c.Feature = l.Value
+			case "device", "devicename":
+				c.Device = l.Value
+			case "deviceip", "ip":
+				c.DeviceIP = l.Value
+			case "devicemodel", "model":
+				c.DeviceModel = l.Value
+			case "androidversion", "android_version":
+				c.AndroidVersion = l.Value
 			}
 		}
 		if c.Suite == "" {
@@ -200,9 +265,226 @@ func Generate(resultsDir, reportDir string) error {
 	}
 	readJSON(filepath.Join(resultsDir, "executor.json"), &r.Executor)
 	readJSON(filepath.Join(resultsDir, "categories.json"), &r.Categories)
+	readDeviceHealth(filepath.Join(resultsDir, "goreport-devices.json"), &r.Devices)
 	sort.SliceStable(r.Cases, func(i, j int) bool { return r.Cases[i].Start < r.Cases[j].Start })
+	mergeCaseDeviceStats(r.Cases, &r.Devices)
+	allHistory := updateHistory(historyDir, r)
+	r.Flaky = detectFlaky(allHistory)
+	r.History = historySummaries(allHistory)
+	r.Summary = buildSummary(r)
 	return writeReport(reportDir, r)
 }
+
+// History stores compact per-case metadata outside the report payload. Re-generating
+// the same input is idempotent; only the latest ten report runs are retained.
+func updateHistory(historyDir string, r Report) []HistoryRun {
+	var history []HistoryRun
+	b, err := os.ReadFile(filepath.Join(historyDir, "history.json"))
+	if err == nil {
+		_ = json.Unmarshal(b, &history)
+	}
+	run := HistoryRun{GeneratedAt: r.GeneratedAt, Start: r.Start, Stop: r.Stop, Duration: r.Duration, Stats: r.Stats}
+	for _, c := range r.Cases {
+		key := c.FullName
+		if key == "" {
+			key = c.Name
+		}
+		device := c.Device
+		if device == "" {
+			device = c.DeviceModel
+		}
+		if device == "" {
+			device = c.DeviceIP
+		}
+		run.Cases = append(run.Cases, HistoryCase{Key: key, Name: c.Name, Status: c.Status, Duration: c.Duration, Device: device})
+	}
+	fingerprintData, _ := json.Marshal(struct {
+		Start, Stop int64
+		Stats       Stats
+		Cases       []HistoryCase
+	}{r.Start, r.Stop, r.Stats, run.Cases})
+	sum := sha256.Sum256(fingerprintData)
+	run.Fingerprint = hex.EncodeToString(sum[:])
+	if len(history) == 0 || history[len(history)-1].Fingerprint != run.Fingerprint {
+		history = append(history, run)
+	}
+	if len(history) > 10 {
+		history = history[len(history)-10:]
+	}
+	if len(history) > 0 {
+		if data, e := json.Marshal(history); e == nil {
+			_ = os.MkdirAll(historyDir, 0755)
+			tmp := filepath.Join(historyDir, "history.json.tmp")
+			if os.WriteFile(tmp, data, 0644) == nil {
+				_ = os.Rename(tmp, filepath.Join(historyDir, "history.json"))
+			}
+		}
+	}
+	return history
+}
+
+func historySummaries(history []HistoryRun) []HistoryRun {
+	out := make([]HistoryRun, 0, len(history))
+	for _, run := range history {
+		run.Cases = nil
+		out = append(out, run)
+	}
+	return out
+}
+
+func detectFlaky(history []HistoryRun) []FlakyCase {
+	type aggregate struct {
+		name                 string
+		runs, passed, failed int
+	}
+	all := map[string]*aggregate{}
+	// Only inspect the most recent ten runs, and only cases that actually ran.
+	start := 0
+	if len(history) > 10 {
+		start = len(history) - 10
+	}
+	for _, run := range history[start:] {
+		for _, c := range run.Cases {
+			a := all[c.Key]
+			if a == nil {
+				a = &aggregate{name: c.Name}
+				all[c.Key] = a
+			}
+			a.runs++
+			if c.Status == "passed" {
+				a.passed++
+			} else if c.Status == "failed" || c.Status == "broken" {
+				a.failed++
+			}
+		}
+	}
+	out := make([]FlakyCase, 0)
+	for key, a := range all {
+		if a.runs >= 3 && a.passed > 0 && a.failed > 0 {
+			out = append(out, FlakyCase{Key: key, Name: a.name, Runs: a.runs, Passed: a.passed, Failed: a.failed, Stability: float64(a.passed) * 100 / float64(a.runs)})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Failed > out[j].Failed })
+	return out
+}
+
+func readDeviceHealth(path string, devices *[]DeviceHealth) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var wrapper struct {
+		Devices []DeviceHealth `json:"devices"`
+	}
+	if json.Unmarshal(b, &wrapper) == nil && len(wrapper.Devices) > 0 {
+		*devices = append(*devices, wrapper.Devices...)
+		return
+	}
+	var list []DeviceHealth
+	if json.Unmarshal(b, &list) == nil {
+		*devices = append(*devices, list...)
+	}
+}
+
+func mergeCaseDeviceStats(cases []Case, devices *[]DeviceHealth) {
+	idx := map[string]int{}
+	providedStats := map[int]bool{}
+	for i := range *devices {
+		d := &(*devices)[i]
+		key := deviceKey(d.IP, d.ID, d.Model, d.Name)
+		if key != "" {
+			idx[key] = i
+		}
+		providedStats[i] = d.Tests > 0 || d.Passed > 0 || d.Failed > 0
+	}
+	for _, c := range cases {
+		name := c.Device
+		if name == "" {
+			name = c.DeviceModel
+		}
+		if name == "" {
+			name = c.DeviceIP
+		}
+		if name == "" && c.DeviceIP == "" {
+			continue
+		}
+		key := deviceKey(c.DeviceIP, name, c.DeviceModel)
+		i, ok := idx[key]
+		if !ok {
+			d := DeviceHealth{ID: name, Name: name, IP: c.DeviceIP, Model: c.DeviceModel, AndroidVersion: c.AndroidVersion}
+			*devices = append(*devices, d)
+			i = len(*devices) - 1
+			idx[key] = i
+		}
+		d := &(*devices)[i]
+		if providedStats[i] {
+			continue
+		}
+		d.Tests++
+		if c.Status == "passed" {
+			d.Passed++
+		} else if c.Status == "failed" || c.Status == "broken" {
+			d.Failed++
+		}
+	}
+}
+func deviceKey(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	return ""
+}
+
+func buildSummary(r Report) []string {
+	var out []string
+	if r.Stats.Total == 0 {
+		return []string{"本次报告没有可统计的测试用例。"}
+	}
+	out = append(out, fmt.Sprintf("本次共执行 %d 个用例，通过 %d 个，通过率 %.1f%%。", r.Stats.Total, r.Stats.Passed, r.Stats.Rate))
+	if r.Stats.Failed+r.Stats.Broken > 0 {
+		out = append(out, fmt.Sprintf("失败 %d 个、异常 %d 个，建议优先检查失败用例及其错误附件。", r.Stats.Failed, r.Stats.Broken))
+	} else {
+		out = append(out, "本次没有失败或异常用例。")
+	}
+	if len(r.History) > 1 {
+		prev := r.History[len(r.History)-2].Stats
+		delta := r.Stats.Rate - prev.Rate
+		out = append(out, fmt.Sprintf("相比上次报告，通过率%s%.1f 个百分点。", sign(delta), absFloat(delta)))
+	}
+	if len(r.Flaky) > 0 {
+		out = append(out, fmt.Sprintf("最近历史中发现 %d 个疑似偶发失败用例，建议复测确认。", len(r.Flaky)))
+	}
+	if len(r.Devices) > 0 {
+		disconnected := 0
+		for _, d := range r.Devices {
+			if d.ADBConnected != nil && !*d.ADBConnected {
+				disconnected++
+			}
+		}
+		if disconnected > 0 {
+			out = append(out, fmt.Sprintf("有 %d 台设备当前 ADB 未连接，请检查设备在线状态。", disconnected))
+		}
+	}
+	return out
+}
+func sign(v float64) string {
+	if v > 0 {
+		return "+"
+	}
+	if v < 0 {
+		return "-"
+	}
+	return ""
+}
+func absFloat(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 func normalizeStatus(s string) string {
 	switch strings.ToLower(s) {
 	case "passed", "failed", "broken", "skipped":
@@ -430,7 +712,7 @@ func writeReport(dir string, r Report) error {
 	return e
 }
 
-const htmlPage = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Gouia 测试报告</title><link rel="stylesheet" href="app.css"></head><body><div class="shell"><aside class="sidebar" id="sidebar"><div class="brand"><span class="brand-mark">G</span><span>Gouia <small>TEST REPORT</small></span></div><nav id="nav"><a class="active" href="#overview" data-page="overview">⌂ 总览</a><a href="#categories" data-page="categories">⚑ 类别</a><a href="#suites" data-page="suites">▣ 测试套件</a><a href="#graph" data-page="graph">▥ 图表</a><a href="#timeline" data-page="timeline">◷ 时间线</a><a href="#behaviors" data-page="behaviors">☷ 功能</a><a href="#packages" data-page="packages">▤ 包</a><a href="#environment" data-page="environment">⌘ 环境</a></nav><div class="side-bottom"><button id="themeBtn" class="side-action">◐ <span>切换主题</span></button><div class="side-foot">Powered by Go · No Java</div></div></aside><main class="main"><header class="topbar"><button class="mobile-menu" id="menuBtn">☰</button><div><div class="eyebrow">GOUIA TEST REPORT</div><h1 id="reportTitle">测试报告</h1></div><div class="top-actions"><span class="live-dot">报告已生成</span><button class="icon-btn" id="printBtn">⇩</button></div></header>
-<section id="overview" class="page active"><div class="dashboard-grid"><div class="dashboard-col"><article class="panel widget summary-widget"><div class="widget-title">执行摘要</div><div class="summary-layout"><div><h2 id="reportTitleInline">自动化测试报告</h2><div class="muted" id="dateRange"></div><div class="summary-total"><strong id="total">0</strong><span>测试用例</span></div><div class="summary-duration" id="duration">执行耗时 —</div></div><div class="donut-wrap"><div class="donut" id="donut"><div><strong id="rate">0%</strong><small>通过率</small></div></div></div></div><div class="legend" id="legend"></div><div class="summary-stats"><div><b id="passed">0</b><span>通过</span></div><div><b id="failed">0</b><span>失败</span></div><div><b id="broken">0</b><span>异常</span></div><div><b id="skipped">0</b><span>跳过</span></div></div></article><article class="panel widget"><div class="widget-title">测试套件 <small id="suiteCount"></small></div><div id="suitePreview" class="widget-table"></div><button class="widget-more" data-goto="suites">显示所有</button></article><article class="panel widget"><div class="widget-title">环境</div><div id="envPreview" class="widget-table"></div><button class="widget-more" data-goto="environment">显示所有</button></article><article class="panel widget"><div class="widget-title">功能场景 <small id="behaviorCount"></small></div><div id="behaviorPreview" class="widget-table"></div><button class="widget-more" data-goto="behaviors">显示所有</button></article></div><div class="dashboard-col"><article class="panel widget"><div class="widget-title">趋势</div><div class="trend-empty">暂无历史趋势数据</div></article><article class="panel widget"><div class="widget-title">类别 <small id="categoryCount"></small></div><div id="categoryPreview" class="widget-table"></div><button class="widget-more" data-goto="categories">显示所有</button></article><article class="panel widget"><div class="widget-title">运行器</div><div id="executorPreview" class="widget-table"></div></article></div></div><div class="section-head"><div><div class="eyebrow">LATEST RESULTS</div><h2>最近执行用例</h2></div><button class="text-btn" data-goto="suites">查看全部 →</button></div><div class="panel table-panel"><div class="table-toolbar"><div class="search"><input id="quickSearch" placeholder="搜索测试用例、设备或错误..."></div><select id="quickStatus"><option value="all">全部状态</option><option value="passed">通过</option><option value="failed">失败</option><option value="broken">异常</option><option value="skipped">跳过</option></select></div><div id="recentCases"></div></div></section>
+const htmlPage = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Gouia 测试报告</title><link rel="stylesheet" href="app.css"></head><body><div class="shell"><aside class="sidebar" id="sidebar"><div class="brand"><span class="brand-mark">G</span><span>Gouia <small>TEST REPORT</small></span></div><nav id="nav"><a class="active" href="#overview" data-page="overview">⌂ 总览</a><a href="#categories" data-page="categories">⚑ 类别</a><a href="#suites" data-page="suites">▣ 测试套件</a><a href="#graph" data-page="graph">▥ 图表</a><a href="#timeline" data-page="timeline">◷ 时间线</a><a href="#behaviors" data-page="behaviors">☷ 功能</a><a href="#packages" data-page="packages">▤ 包</a><a href="#environment" data-page="environment">⌘ 环境</a><a href="#history" data-page="history">↗ 历史对比</a><a href="#stability" data-page="stability">◈ 稳定性</a><a href="#devices" data-page="devices">▣ 设备健康</a></nav><div class="side-bottom"><button id="themeBtn" class="side-action">◐ <span>切换主题</span></button><div class="side-foot">Powered by Go · No Java</div></div></aside><main class="main"><header class="topbar"><button class="mobile-menu" id="menuBtn" type="button" aria-label="打开导航菜单" aria-expanded="false">☰</button><div><div class="eyebrow">GOUIA TEST REPORT</div><h1 id="reportTitle">测试报告</h1></div><div class="top-actions"><span class="live-dot">报告已生成</span><button class="icon-btn" id="printBtn">⇩</button></div></header>
+<section id="overview" class="page active"><div class="panel widget auto-summary"><div class="widget-title">自动测试总结</div><div id="autoSummary" class="auto-summary-content"></div></div><div class="dashboard-grid"><div class="dashboard-col"><article class="panel widget summary-widget"><div class="widget-title">执行摘要</div><div class="summary-layout"><div><h2 id="reportTitleInline">自动化测试报告</h2><div class="muted" id="dateRange"></div><div class="summary-total"><strong id="total">0</strong><span>测试用例</span></div><div class="summary-duration" id="duration">执行耗时 —</div></div><div class="donut-wrap"><div class="donut" id="donut"><div><strong id="rate">0%</strong><small>通过率</small></div></div></div></div><div class="legend" id="legend"></div><div class="summary-stats"><div><b id="passed">0</b><span>通过</span></div><div><b id="failed">0</b><span>失败</span></div><div><b id="broken">0</b><span>异常</span></div><div><b id="skipped">0</b><span>跳过</span></div></div></article><article class="panel widget"><div class="widget-title">测试套件 <small id="suiteCount"></small></div><div id="suitePreview" class="widget-table"></div><button class="widget-more" data-goto="suites">显示所有</button></article><article class="panel widget"><div class="widget-title">环境</div><div id="envPreview" class="widget-table"></div><button class="widget-more" data-goto="environment">显示所有</button></article><article class="panel widget"><div class="widget-title">功能场景 <small id="behaviorCount"></small></div><div id="behaviorPreview" class="widget-table"></div><button class="widget-more" data-goto="behaviors">显示所有</button></article></div><div class="dashboard-col"><article class="panel widget"><div class="widget-title">趋势</div><div id="trendPreview" class="trend-list"></div></article><article class="panel widget"><div class="widget-title">类别 <small id="categoryCount"></small></div><div id="categoryPreview" class="widget-table"></div><button class="widget-more" data-goto="categories">显示所有</button></article><article class="panel widget"><div class="widget-title">运行器</div><div id="executorPreview" class="widget-table"></div></article></div></div><div class="section-head"><div><div class="eyebrow">LATEST RESULTS</div><h2>最近执行用例</h2></div><button class="text-btn" data-goto="suites">查看全部 →</button></div><div class="panel table-panel"><div class="table-toolbar"><div class="search"><input id="quickSearch" placeholder="搜索测试用例、设备或错误..."></div><select id="quickStatus"><option value="all">全部状态</option><option value="passed">通过</option><option value="failed">失败</option><option value="broken">异常</option><option value="skipped">跳过</option></select></div><div id="recentCases"></div></div></section>
 <section id="suites" class="page"><div class="section-head"><div><div class="eyebrow">SUITES</div><h2>测试套件</h2><p class="muted">按套件层级浏览用例，展开用例查看步骤、错误和附件</p></div></div><div class="panel suite-panel"><div class="table-toolbar"><div class="search"><input id="caseSearch" placeholder="搜索用例名称、套件、主机、错误..."></div><select id="caseStatus"><option value="all">全部状态</option><option value="passed">通过</option><option value="failed">失败</option><option value="broken">异常</option><option value="skipped">跳过</option></select><button id="expandAll" class="text-btn">全部展开</button><button id="collapseAll" class="text-btn">全部折叠</button></div><div id="suiteTree" class="suite-tree"></div></div></section>
-<section id="categories" class="page"><div class="section-head"><h2>失败类别</h2></div><div id="categoryCards" class="category-grid"></div></section><section id="graph" class="page"><div class="section-head"><h2>执行图表</h2></div><div class="two-col"><article class="panel"><h3>用例状态</h3><div id="graphBars" class="status-bars large"></div></article><article class="panel"><h3>耗时最长的用例</h3><div id="durationBars" class="duration-bars"></div></article></div><article class="panel chart-panel"><h3>用例执行时间分布</h3><div id="timelineChart" class="mini-timeline"></div></article></section><section id="timeline" class="page"><div class="section-head"><h2>执行时间线</h2></div><div class="panel timeline-panel" id="timelineList"></div></section><section id="behaviors" class="page"><div class="section-head"><h2>功能场景</h2></div><div class="panel suite-panel"><div id="behaviorTree" class="suite-tree"></div></div></section><section id="packages" class="page"><div class="section-head"><h2>包</h2></div><div class="panel suite-panel"><div id="packageTree" class="suite-tree"></div></div></section><section id="environment" class="page"><div class="section-head"><h2>运行环境</h2></div><div class="two-col"><article class="panel"><h3>环境变量</h3><div id="envAll" class="kv-list"></div></article><article class="panel"><h3>执行器信息</h3><div id="executor" class="kv-list"></div></article></div></section><footer><span class="build-version" id="buildVersion">goreport</span><span class="build-meta" id="buildMeta">纯 Go 生成 · 静态 HTML · 无 Java 依赖</span></footer></main></div><div id="toast" class="toast"></div>`
+<section id="categories" class="page"><div class="section-head"><h2>失败类别</h2></div><div id="categoryCards" class="category-grid"></div></section><section id="graph" class="page"><div class="section-head"><h2>执行图表</h2></div><div class="two-col"><article class="panel"><h3>用例状态</h3><div id="graphBars" class="status-bars large"></div></article><article class="panel"><h3>耗时最长的用例</h3><div id="durationBars" class="duration-bars"></div></article></div><article class="panel chart-panel"><h3>用例执行时间分布</h3><div id="timelineChart" class="mini-timeline"></div></article></section><section id="timeline" class="page"><div class="section-head"><h2>执行时间线</h2></div><div class="panel timeline-panel" id="timelineList"></div></section><section id="behaviors" class="page"><div class="section-head"><h2>功能场景</h2></div><div class="panel suite-panel"><div id="behaviorTree" class="suite-tree"></div></div></section><section id="packages" class="page"><div class="section-head"><h2>包</h2></div><div class="panel suite-panel"><div id="packageTree" class="suite-tree"></div></div></section><section id="environment" class="page"><div class="section-head"><h2>运行环境</h2></div><div class="two-col"><article class="panel"><h3>环境变量</h3><div id="envAll" class="kv-list"></div></article><article class="panel"><h3>执行器信息</h3><div id="executor" class="kv-list"></div></article></div></section><section id="history" class="page"><div class="section-head"><h2>历史报告对比</h2></div><div class="panel widget"><div id="historyCompare" class="history-list"></div></div></section><section id="stability" class="page"><div class="section-head"><h2>测试稳定性</h2><p class="muted">最近最多 10 次报告；至少执行 3 次且状态发生过成功/失败切换才标记为疑似偶发失败。</p></div><div class="panel widget"><div id="flakyList" class="history-list"></div></div></section><section id="devices" class="page"><div class="section-head"><h2>Android 设备健康度</h2><p class="muted">设备电量、温度和 ADB 状态来自 goreport-devices.json；用例设备统计可由 Allure 标签自动汇总。</p></div><div id="deviceList" class="device-grid"></div></section><footer><span class="build-version" id="buildVersion">goreport</span><span class="build-meta" id="buildMeta">纯 Go 生成 · 静态 HTML · 无 Java 依赖</span></footer></main></div><div id="toast" class="toast"></div>`

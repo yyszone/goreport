@@ -105,3 +105,56 @@ Linux 可用 `export GOUIA_ALLURE_PATH=/path/to/goreport`；Windows PowerShell �
 ## 关闭报告
 
 `GOUIA_ALLURE_ENABLED=0`（也支持 `false`、`no`、`off`）可关闭报告生成。原始 Allure JSON 仍由 Gouia 负责产生。
+
+## 历史趋势、稳定性与 Android 设备健康度
+
+报告会在输出目录保存精简的 `history.json`，默认保留最近 10 次运行。再次使用相同 `-out` 目录生成报告，即可显示历史趋势、上次/本次对比和 Flaky Test。相同结果重复生成会按指纹去重。
+
+如果 CI 每次都会清空报告输出目录，建议将历史目录放在持久化位置：
+
+```bash
+./bin/goreport -in ./allure-results -out ./allure-report -history ./goreport-history
+```
+
+历史目录只保存每次运行的统计和用例名称/状态等轻量元数据；`index.html` 仅嵌入最多 10 次运行的统计摘要以及计算后的 Flaky 列表，不嵌入历史用例明细。Flaky 检测最近最多 10 次运行，至少出现 3 次，且同时有通过与失败/异常状态时才标记为“疑似偶发失败”。
+
+### Android 设备数据
+
+可在 `allure-results` 目录放置 `goreport-devices.json`，设备信息会显示在报告的“设备健康”页。示例：
+
+```json
+{
+  "devices": [
+    {
+      "id": "phone-01",
+      "name": "测试主手机",
+      "ip": "192.168.31.120",
+      "model": "Redmi 8",
+      "androidVersion": "11",
+      "batteryPercent": 76,
+      "temperatureC": 33.5,
+      "adbConnected": true,
+      "offlineCount": 1,
+      "updatedAt": "2026-12-23 12:00:00"
+    }
+  ]
+}
+```
+
+字段说明：`batteryPercent` 为百分比整数，`temperatureC` 为摄氏度，`adbConnected` 为布尔值，`offlineCount` 为采集方统计的离线次数。Goreport 只展示采集数据，不会自行连接 ADB 或探测手机。
+
+也可以给 Allure 用例添加以下标签，Goreport 会自动按设备汇总用例数、通过数和失败/异常数：
+
+- `device` / `deviceName`
+- `deviceIp`
+- `deviceModel`
+- `androidVersion`
+
+### 自动测试总结
+
+首页会根据本次通过率、失败/异常数量、历史通过率变化、Flaky 用例和 ADB 未连接设备生成规则化总结。该功能完全本地运行，不调用 AI 服务，也不会产生网络请求。
+
+
+## 手机与平板自适应
+
+报告页面已补齐移动端布局：手机端使用抽屉式导航、单列内容、紧凑统计卡片和可换行的长字段；历史对比、Flaky Test、设备健康卡片会在窄屏下自动重排。针对超长路径、设备标识、错误日志和附件内容增加了溢出保护，并适配窄屏触控区域与系统减少动态效果设置。桌面端布局和报告数据结构保持不变。
