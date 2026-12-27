@@ -158,3 +158,172 @@ Linux 可用 `export GOUIA_ALLURE_PATH=/path/to/goreport`；Windows PowerShell �
 ## 手机与平板自适应
 
 报告页面已补齐移动端布局：手机端使用抽屉式导航、单列内容、紧凑统计卡片和可换行的长字段；历史对比、Flaky Test、设备健康卡片会在窄屏下自动重排。针对超长路径、设备标识、错误日志和附件内容增加了溢出保护，并适配窄屏触控区域与系统减少动态效果设置。桌面端布局和报告数据结构保持不变。
+
+## Gouia 组件发布（B2 / R2）
+
+Goreport 可以通过 Gouia 的组件上传工具，将各平台二进制程序发布到统一对象存储。
+
+### 1. 版本号
+
+版本号精确到秒：
+
+```text
+20261227-130521
+```
+
+每次执行构建或上传时自动生成，避免同一天多次发布出现版本号重复。
+
+### 2. 上传配置
+
+默认使用 Gouia 项目的对象存储配置：
+
+```text
+~/gouia/.env.storage
+```
+
+配置查找优先级：
+
+1. 手动指定 `ENV_FILE`
+2. `$(GOUIA_DIR)/.env.storage`
+3. 当前 Goreport 项目目录下的 `.env.storage`
+
+Makefile 顶部统一设置：
+
+```makefile
+GOUIA_DIR ?= $(HOME)/gouia
+COMPONENT_UPLOADER ?= $(GOUIA_DIR)/bin/component-upload
+```
+
+迁移 Gouia 项目目录时，只需要调整 `GOUIA_DIR`。
+
+### 3. 编译上传工具
+
+首次使用：
+
+```bash
+cd ~/gouia
+make
+```
+
+确认上传器存在：
+
+```bash
+ls -lh ~/gouia/bin/component-upload
+```
+
+### 4. 上传指定平台
+
+AMD64：
+
+```bash
+cd ~/goreport
+make upload PLATFORM=linux-amd64
+```
+
+ARM64：
+
+```bash
+make upload PLATFORM=linux-arm64
+```
+
+ARM32：
+
+```bash
+make upload PLATFORM=linux-arm32
+```
+
+Windows AMD64：
+
+```bash
+make upload PLATFORM=windows-amd64
+```
+
+### 5. ARM32 平台标识特别说明
+
+Goreport 的 ARM32 构建文件可以继续命名为：
+
+```text
+dist/goreport-linux-arm32
+```
+
+但 Gouia 运行时的 `runtime.GOARCH` 是 `arm`，因此组件 Manifest 的平台字段必须是：
+
+```text
+linux-arm
+```
+
+上传时应将构建平台和发布平台分开处理：
+
+```makefile
+ifeq ($(PLATFORM),linux-arm32)
+UPLOAD_PLATFORM := linux-arm
+else
+UPLOAD_PLATFORM := $(PLATFORM)
+endif
+```
+
+上传参数使用：
+
+```makefile
+--platform "$(UPLOAD_PLATFORM)"
+```
+
+不要将 `linux-arm32` 直接写入 ARM32 组件 Manifest，否则 Gouia 按 `linux-arm` 查询时无法匹配。
+
+### 6. 自定义对象存储配置
+
+如果不使用默认配置：
+
+```bash
+make upload PLATFORM=linux-amd64 ENV_FILE=/path/to/.env.storage
+```
+
+如果 Gouia 目录发生变化：
+
+```bash
+make upload PLATFORM=linux-amd64 GOUIA_DIR=/opt/gouia
+```
+
+### 7. 远端目录结构
+
+```text
+备份/components/goreport/
+├── linux-amd64/
+│   ├── goreport-linux-amd64
+│   └── manifest.json
+├── linux-arm/
+│   ├── goreport-linux-arm32
+│   └── manifest.json
+├── linux-arm64/
+│   ├── goreport-linux-arm64
+│   └── manifest.json
+└── windows-amd64/
+    ├── goreport-windows-amd64.exe
+    └── manifest.json
+```
+
+组件 Manifest 记录版本号、平台、文件大小和 SHA256。
+
+Gouia 更新时根据当前运行平台查找对应组件，下载并校验文件，然后替换本地程序。
+
+### 8. Gouia 更新命令
+
+更新所有组件：
+
+```bash
+./gouia -action update
+```
+
+只更新 Goreport：
+
+```bash
+./gouia -action update -component goreport
+```
+
+只更新 OCR：
+
+```bash
+./gouia -action update -component gouiaocr
+```
+
+Goreport 更新后，替换的是 Gouia 项目 `bin/` 下的对应程序文件。具体安装路径由 Gouia 的 `ComponentUpdateTask` 配置决定。
