@@ -510,6 +510,15 @@ func normalizeSteps(steps []Step) []Step {
 		if steps[i].Error == "" && steps[i].StatusDetails != nil {
 			steps[i].Error = steps[i].StatusDetails.Message
 		}
+		// Allure/Gouia 超时快照可能包含尚未正常结束的 running 步骤。
+		// 保留该步骤并标记为 broken，避免报告中看起来像通过或无状态。
+		if strings.EqualFold(steps[i].Stage, "running") {
+			steps[i].Status = "broken"
+			steps[i].Stage = "interrupted"
+			if steps[i].Error == "" {
+				steps[i].Error = "步骤随任务超时中断，未正常结束"
+			}
+		}
 		if steps[i].Duration == 0 && steps[i].Start > 0 && steps[i].Stop >= steps[i].Start {
 			steps[i].Duration = steps[i].Stop - steps[i].Start
 		}

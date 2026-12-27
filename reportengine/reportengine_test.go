@@ -228,3 +228,17 @@ func TestHistoryFlakyDevicesAndSummary(t *testing.T) {
 		t.Fatal("compact external history should retain case metadata for flaky analysis")
 	}
 }
+
+func TestNormalizeRunningStepAsInterrupted(t *testing.T) {
+	steps := []Step{{Name: "currently executing", Status: "passed", Stage: "running", Start: 1000}}
+	got := normalizeSteps(steps)
+	if got[0].Status != "broken" {
+		t.Fatalf("running step status = %q, want broken", got[0].Status)
+	}
+	if got[0].Stage != "interrupted" {
+		t.Fatalf("running step stage = %q, want interrupted", got[0].Stage)
+	}
+	if got[0].Error == "" {
+		t.Fatal("interrupted step should explain why it did not finish")
+	}
+}
